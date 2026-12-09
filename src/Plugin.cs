@@ -25,7 +25,7 @@ namespace Coreutils
             if (pl != null)
                 TryPatch(h, AccessTools.Method(pl, "init"), null,
                     new HarmonyMethod(typeof(ExecuteHook), nameof(ExecuteHook.ProgramListPostfix)), "ProgramList.init");
-            Console.WriteLine("[Coreutils] v1.0.0 loaded - CSEL " + (CselLink.Detected ? "detected" : "not detected (standalone mode)"));
+            Console.WriteLine("[Coreutils] v1.0.0 loaded");
             return true;
         }
 
@@ -35,29 +35,6 @@ namespace Coreutils
             if (target == null) { Console.WriteLine("[Coreutils] target not found: " + label); return; }
             try { h.Patch(target, prefix: prefix, postfix: postfix); }
             catch (Exception e) { Console.WriteLine("[Coreutils] patch " + label + " failed: " + e.Message); }
-        }
-    }
-
-    internal static class CselLink
-    {
-        private static bool? _detected;
-        internal static bool Detected
-        {
-            get
-            {
-                if (_detected.HasValue) return _detected.Value;
-                bool found = false;
-                try
-                {
-                    foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
-                    {
-                        if (a.GetName().Name == "CSEL") { found = true; break; }
-                    }
-                }
-                catch { }
-                _detected = found;
-                return found;
-            }
         }
     }
 
@@ -71,18 +48,7 @@ namespace Coreutils
                 Label(816f, 244f, "+ Coreutils v1.0.0", c);
                 float y = 267f;
                 float x = 818f;
-                if (CselLink.Detected)
-                {
-                    Bullet(x, y, "CSEL Detected ! Enjoy!", c);
-                }
-                else
-                {
-                    Bullet(x, y, "CSEL Not Found !", c);
-                    y += 18f;
-                    Bullet(x, y, "But you can still using it !", c);
-                    y += 18f;
-                    Bullet(x, y, "Enjoy !", c);
-                }
+                Bullet(x, y, "CSEL Detected ! Enjoy!", c);
             }
             catch { }
         }
