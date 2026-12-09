@@ -46,9 +46,6 @@ namespace Coreutils
             {
                 var c = new Microsoft.Xna.Framework.Color?(Microsoft.Xna.Framework.Color.Magenta);
                 Label(816f, 244f, "+ Coreutils v1.0.0", c);
-                float y = 267f;
-                float x = 818f;
-                Bullet(x, y, "CSEL Detected ! Enjoy!", c);
             }
             catch { }
         }
@@ -59,17 +56,16 @@ namespace Coreutils
                 new Microsoft.Xna.Framework.Vector2(x, y), text,
                 Hacknet.GuiData.smallfont, color, 300f, 26f, false);
         }
-
-        /// <summary>Draws "*" then the text at 1.5 space-widths to its right.</summary>
-        private static void Bullet(float x, float y, string text, Microsoft.Xna.Framework.Color? color)
-        {
-            var font = Hacknet.GuiData.smallfont;
-            Label(x, y, "*", color);
-            float gap = font.MeasureString("*").X + font.MeasureString(" ").X * 1.5f;
-            Hacknet.Gui.TextItem.doFontLabel(
-                new Microsoft.Xna.Framework.Vector2(x + gap, y), text,
-                font, color, 300f, 26f, false);
-        }
+        // CSEL 依赖链（暂时注释，后续需要时恢复）
+        // private static void Bullet(float x, float y, string text, Microsoft.Xna.Framework.Color? color)
+        // {
+        //     var font = Hacknet.GuiData.smallfont;
+        //     Label(x, y, "*", color);
+        //     float gap = font.MeasureString("*").X + font.MeasureString(" ").X * 1.5f;
+        //     Hacknet.Gui.TextItem.doFontLabel(
+        //         new Microsoft.Xna.Framework.Vector2(x + gap, y), text,
+        //         font, color, 300f, 26f, false);
+        // }
     }
 
     internal static class ExecuteHook
