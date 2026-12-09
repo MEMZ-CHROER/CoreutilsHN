@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <PlatformTarget>x86</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>CoreutilsHN</AssemblyName>
+    <RootNamespace>Coreutils</RootNamespace>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="BepInEx.Core"    HintPath="dependencies\BepInEx.Core.dll" />
+    <Reference Include="BepInEx.Hacknet" HintPath="dependencies\BepInEx.Hacknet.dll" />
+    <Reference Include="0Harmony"        HintPath="dependencies\0Harmony.dll" />
+    <Reference Include="Hacknet"         HintPath="dependencies\Hacknet.exe" />
+    <Reference Include="FNA"             HintPath="dependencies\FNA.dll" />
+  </ItemGroup>
+</Project>
