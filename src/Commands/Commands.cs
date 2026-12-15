@@ -37,6 +37,7 @@ namespace Coreutils
             SystemCommands.Register();
             NetCommands.Register();
             UnshareCommand.Register();
+            ShellCommands.Register();
 
             foreach (var n in new[] { "ls", "find", "stat" }) Need[n] = 2;
             foreach (var n in new[] { "cat", "head", "tail", "nl", "tac", "rev", "wc", "cut", "paste",

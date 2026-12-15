@@ -27,6 +27,10 @@ namespace Coreutils
                 null, new HarmonyMethod(typeof(UnshareManager), nameof(UnshareManager.UpdatePostfix)), "OS.Update");
             TryPatch(h, AccessTools.Method(typeof(OS), "drawModules"),
                 null, new HarmonyMethod(typeof(UnshareLayersHook), nameof(UnshareLayersHook.Postfix)), "OS.drawModules");
+            TryPatch(h, AccessTools.Method(typeof(ForkBombExe), "Update"),
+                new HarmonyMethod(typeof(UnshareManager), nameof(UnshareManager.ForkBombUpdatePrefix)), null, "ForkBombExe.Update");
+            TryPatch(h, AccessTools.Method(typeof(ForkBombExe), "Completed"),
+                new HarmonyMethod(typeof(UnshareManager), nameof(UnshareManager.ForkBombCompletedPrefix)), null, "ForkBombExe.Completed");
             var pl = AccessTools.TypeByName("Hacknet.ProgramList");
             if (pl != null)
                 TryPatch(h, AccessTools.Method(pl, "init"), null,

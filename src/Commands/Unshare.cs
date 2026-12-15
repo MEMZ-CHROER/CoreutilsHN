@@ -156,6 +156,10 @@ namespace Coreutils
         internal bool Active = true;
         internal int Depth = 1;
         internal UnshareExe Parent;
+        internal bool Ephemeral;
+        internal bool CommandFinished;
+        internal bool HasNestedUnshare;
+        internal readonly List<ExeModule> ChildExes = new List<ExeModule>();
 
         internal DisplaySnapshot DispSnap;
         internal RamSnapshot RamSnap;
@@ -254,6 +258,108 @@ namespace Coreutils
             }
         }
 
+        internal static UnshareExe GetRamOwner(ExeModule exe)
+        {
+            if (exe == null) return null;
+            lock (Sync)
+            {
+                UnshareExe owner;
+                if (RamOwner.TryGetValue(exe, out owner) && owner != null && owner.Active && !owner.isExiting)
+                    return owner;
+            }
+            return null;
+        }
+
+        // ForkBomb 的内存喷射在 unshare RAM 层内被隔离：
+        // 只按层的剩余容量增长；层占满时在此层内 OOM 杀进程，绝不触发主机 crash/蓝屏。
+        internal static bool ForkBombUpdatePrefix(ForkBombExe __instance, object[] __args)
+        {
+            try
+            {
+                var f = __instance;
+                if (f == null) return true;
+                var layer = GetRamOwner(f);
+                if (layer == null) return true; // 不在 unshare ram 层内：走游戏原逻辑
+                var os = f.os;
+                float t = (__args != null && __args.Length > 0) ? (float)__args[0] : 0f;
+
+                // 复刻 ExeModule.Update / ForkBombExe.Update 的非内存逻辑
+                f.bounds.Height = f.ramCost;
+                if (f.moveUpBy >= 0f)
+                {
+                    int move = (int)(ExeModule.MOVE_UP_RATE * t);
+                    f.bounds.Y -= move;
+                    f.moveUpBy -= move;
+                    f.bounds.Y = Math.Max(f.bounds.Y, f.os.ram.bounds.Y + RamModule.contentStartOffset);
+                }
+                if (f.frameSwitch)
+                {
+                    f.binaryScroll++;
+                    if (ForkBombExe.binary.Length > 0 &&
+                        f.binaryScroll >= ForkBombExe.binary.Length - (f.charsWide + 1))
+                    {
+                        f.binaryScroll = 0;
+                    }
+                }
+                f.frameSwitch = !f.frameSwitch;
+
+                if (f.targetRamUse != f.ramCost)
+                {
+                    int num = (int)(t * ForkBombExe.RAM_CHANGE_PS);
+                    int used = RamUsed(os, layer);
+                    int cap = layer.RamCapacity > 0 ? layer.RamCapacity : os.totalRam;
+                    if (used + num > cap)
+                    {
+                        OomKillForkBomb(f, os);
+                    }
+                    else
+                    {
+                        f.ramCost += num;
+                        if (f.ramCost > f.targetRamUse) f.ramCost = f.targetRamUse;
+                    }
+                }
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        internal static bool ForkBombCompletedPrefix(ForkBombExe __instance)
+        {
+            try
+            {
+                var f = __instance;
+                if (f == null) return true;
+                var layer = GetRamOwner(f);
+                if (layer == null) return true;
+                OomKillForkBomb(f, f.os);
+                return false; // 阻止 ForkBombExe.Completed → thisComputer.crash → 蓝屏
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        private static void OomKillForkBomb(ForkBombExe f, OS os)
+        {
+            if (f == null) return;
+            if (f.needsRemoval) return;
+            try
+            {
+                f.needsRemoval = true;
+                f.isExiting = true;
+                f.fade = 0f;
+                f.ramCost = 0;
+                f.bounds.Height = 0;
+            }
+            catch { }
+            try { if (os != null && os.ram != null) os.ram.FlashMemoryWarning(); } catch { }
+            try { if (os != null) os.write(LocaleTerms.Loc("Insufficient Memory")); } catch { }
+        }
+
         internal static void AssignOwner(ExeModule exe, UnshareExe layer)
         {
             lock (Sync) { RamOwner[exe] = layer; }
@@ -345,6 +451,59 @@ namespace Coreutils
         {
             try { PruneAndRestoreRam(__instance); }
             catch { }
+            try { CheckEphemeral(__instance); }
+            catch { }
+        }
+
+        internal static bool HasPending(UnshareExe u)
+        {
+            if (u == null) return false;
+            var os = u.HostOs;
+            if (os != null && os.exes != null)
+            {
+                for (int i = 0; i < u.ChildExes.Count; i++)
+                {
+                    var e = u.ChildExes[i];
+                    if (e == null || e == u) continue;
+                    if (os.exes.Contains(e) && !e.isExiting && !e.needsRemoval)
+                        return true;
+                }
+            }
+            if (ShellSessions.HasActiveFor(u)) return true;
+            return false;
+        }
+
+        internal static void DestroyNow(UnshareExe u)
+        {
+            if (u == null || !u.Active) return;
+            try { u.Killed(); } catch { }
+            try
+            {
+                var os = u.HostOs;
+                if (os != null && os.exes != null)
+                {
+                    while (os.exes.Contains(u)) os.exes.Remove(u);
+                }
+                RemoveOwnerFor(u);
+            }
+            catch { }
+        }
+
+        internal static void CheckEphemeral(OS os)
+        {
+            if (os == null || os.exes == null) return;
+            List<UnshareExe> done = null;
+            for (int i = 0; i < os.exes.Count; i++)
+            {
+                var u = os.exes[i] as UnshareExe;
+                if (u == null || !u.Active) continue;
+                if (!u.Ephemeral || !u.CommandFinished || u.HasNestedUnshare) continue;
+                if (HasPending(u)) continue;
+                if (done == null) done = new List<UnshareExe>();
+                done.Add(u);
+            }
+            if (done != null)
+                for (int i = 0; i < done.Count; i++) DestroyNow(done[i]);
         }
 
         // ── Lifecycle / rollback ───────────────────────────────────
@@ -359,6 +518,7 @@ namespace Coreutils
             descendants.Sort(delegate(UnshareExe a, UnshareExe b) { return b.Depth.CompareTo(a.Depth); });
             foreach (var d in descendants)
             {
+                try { ShellSessions.CloseForLayer(d); } catch { }
                 if (!d.Active) { RemoveFromOs(d); continue; }
                 d.Active = false;
                 RollbackLayers(d);
@@ -367,6 +527,7 @@ namespace Coreutils
                 RemoveOwnerFor(d);
             }
 
+            try { ShellSessions.CloseForLayer(root); } catch { }
             RollbackLayers(root);
             ClearNs(root);
         }
@@ -604,6 +765,11 @@ namespace Coreutils
     {
         [ThreadStatic] private static UnshareExe _currentParent;
 
+        internal static UnshareExe CurrentParent
+        {
+            get { return _currentParent; }
+        }
+
         internal static void Register()
         {
             Commands.Add("unshare", Run);
@@ -688,7 +854,13 @@ namespace Coreutils
             var location = new Rectangle(os.ram.bounds.X, y, RamModule.MODULE_WIDTH, (int)OS.EXE_MODULE_HEIGHT);
 
             UnshareExe parent = _currentParent;
+            if (parent == null)
+            {
+                var curSession = ShellSessions.Current(os);
+                if (curSession != null) parent = curSession.OwnerLayer;
+            }
             var exe = new UnshareExe(location, os, d, r, n, parent);
+            if (child.Count > 0) exe.Ephemeral = true;
 
             // 直接 addExe（与游戏自身在命令线程中 launchExecutable 的模式一致）
             os.addExe(exe);
@@ -705,6 +877,7 @@ namespace Coreutils
             int code = 0;
             if (child.Count > 0)
             {
+                HashSet<ExeModule> before = new HashSet<ExeModule>(os.exes);
                 var prev = _currentParent;
                 _currentParent = exe;
                 try
@@ -717,6 +890,27 @@ namespace Coreutils
                 {
                     _currentParent = prev;
                 }
+
+                // 收集本次子命令启动的普通进程（嵌套 unshare 不算做“等待完成”的普通进程）
+                for (int i = 0; i < os.exes.Count; i++)
+                {
+                    var e = os.exes[i];
+                    if (e == null || before.Contains(e) || e == exe) continue;
+                    if (e is UnshareExe)
+                    {
+                        var nu = (UnshareExe)e;
+                        if (nu.Parent == exe) exe.HasNestedUnshare = true;
+                    }
+                    else
+                    {
+                        exe.ChildExes.Add(e);
+                    }
+                }
+
+                exe.CommandFinished = true;
+                // 若子命令没有任何尚在运行的进程/终端会话，立刻销毁 Upperdir
+                if (!exe.HasNestedUnshare && !UnshareManager.HasPending(exe))
+                    UnshareManager.DestroyNow(exe);
             }
             return code;
         }
