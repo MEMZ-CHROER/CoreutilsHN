@@ -1,0 +1,61 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build
+        run: dotnet build CoreutilsHN.csproj -c Release --nologo
+
+      - name: Resolve release info
+        id: meta
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content -Raw 'src/Plugin.cs'), 'BepInPlugin\("dev\.csel\.coreutils",\s*"CoreutilsHN-CSEL",\s*"([^"]+)"\)').Groups[1].Value
+          if ([string]::IsNullOrWhiteSpace($version)) { $version = '0.0.0' }
+          if ('${{ github.ref_type }}' -eq 'tag') {
+            $tag = '${{ github.ref_name }}'
+            $name = "CoreutilsHN $tag"
+            $pre = 'false'
+          } else {
+            $tag = 'latest'
+            $name = "CoreutilsHN Latest Build (v$version)"
+            $pre = 'true'
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "name=$name" >> $env:GITHUB_OUTPUT
+          "prerelease=$pre" >> $env:GITHUB_OUTPUT
+
+      - name: Publish release
+        uses: ncipollo/release-action@v1
+        with:
+          tag: ${{ steps.meta.outputs.tag }}
+          commit: ${{ github.sha }}
+          name: ${{ steps.meta.outputs.name }}
+          body: |
+            Automated build for `${{ steps.meta.outputs.tag }}` (v${{ steps.meta.outputs.version }}, commit `${{ github.sha }}`).
+
+            Install: place `CoreutilsHN.dll` into `BepInEx/plugins/`.
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          artifacts: bin/Release/net472/CoreutilsHN.dll
+          allowUpdates: true
+          replacesArtifacts: true
+          token: ${{ secrets.GITHUB_TOKEN }}
