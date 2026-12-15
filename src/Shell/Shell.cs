@@ -423,7 +423,7 @@ namespace Coreutils
             "connect", "disconnect", "dc", "crash", "login", "connectiondenied"
         };
 
-        private static void SetDisplay(OS os, string[] argv)
+        internal static void SetDisplay(OS os, string[] argv)
         {
             if (!DisplayCmds.Contains(argv[0])) return;
             try

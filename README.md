@@ -79,7 +79,7 @@ dotnet build CoreutilsHN.csproj
 - 网络模型：`Computer.links` 连通分量视为 LAN（`ping` 低延迟），其余 `netMap.nodes` 视为互联网可达。
   `wget`/`ftpget`/`ftpput` 直接操作游戏内主机的文件树。
 - 游戏剧情/Daemon 通过 `os.execute(...)` 发起的命令不会被拦截（只处理玩家在终端输入的原始行）。
-- `unshare [--display|-d] [--ram|-r] [--netmap|-n] [--all|-a]`：启动一个 `unshare` 进程（占用 34 RAM，在 `ps` 中可见），在对应 UI 模块（Display / RAM / Netmap）之上叠加半透明容器层；杀掉该进程（`kill <PID>` / `pkill unshare` / `killall unshare`）即移除其容器层。
+- `unshare [--display|-d] [--ram|-r] [--netmap|-n] [--all|-a] [-- command...]`：OverlayFS 式容器层（进程占 34 RAM，在 `ps` 中可见）。`--display` 快照并回滚 Display 状态与 `displayCache`；`--ram` 为新进程提供独立 RAM 层（容量等于总 RAM，本层占满按正常 RAM 报 Insufficient Memory），层内新建进程在该层退出时全部销毁；`--netmap` 记录并回滚 `visibleNodes`，新 scan/connect 的节点在叠加层上高亮标记。支持嵌套（`unshare --ram -- unshare --ram -- unshare --ram` 为三层，按 L1/L2/L3 显示），子层退出只移除自身，父层退出级联移除子层；杀掉进程（`kill <PID>` / `pkill unshare` / `killall unshare`）即回滚到创建该层时的状态。
 
 ## 已知限制
 

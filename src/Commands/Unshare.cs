@@ -6,27 +6,180 @@ using Microsoft.Xna.Framework.Graphics;
 
 namespace Coreutils
 {
+    // ── Display overlay snapshot ───────────────────────────────────
+    internal sealed class DisplaySnapshot
+    {
+        internal string Command;
+        internal string[] CommandArgs;
+        internal Folder LastDisplayedFileFolder;
+        internal string LastDisplayedFileSourceIP;
+        internal Vector2 Scroll;
+        internal Vector2 CatScroll;
+        internal int ErrorCount;
+        internal bool HasSentErrorEmail;
+        internal string InvioableSecurityCacheString;
+        internal float InvioabilityCharChangeTimer;
+        internal string LoginDetailsCache;
+        internal bool LockLoginDisplayCache;
+        internal string DisplayCache;
+
+        internal static DisplaySnapshot Capture(OS os)
+        {
+            var d = os.display;
+            var s = new DisplaySnapshot();
+            if (d == null) return s;
+            s.Command = d.command;
+            s.CommandArgs = d.commandArgs != null ? (string[])d.commandArgs.Clone() : null;
+            s.LastDisplayedFileFolder = d.LastDisplayedFileFolder;
+            s.LastDisplayedFileSourceIP = d.LastDisplayedFileSourceIP;
+            s.Scroll = d.scroll;
+            s.CatScroll = d.catScroll;
+            s.ErrorCount = d.errorCount;
+            s.HasSentErrorEmail = d.hasSentErrorEmail;
+            s.InvioableSecurityCacheString = d.invioableSecurityCacheString;
+            s.InvioabilityCharChangeTimer = d.invioabilityCharChangeTimer;
+            s.LoginDetailsCache = d.loginDetailsCache;
+            s.LockLoginDisplayCache = d.lockLoginDisplayCache;
+            s.DisplayCache = os.displayCache;
+            return s;
+        }
+
+        internal void Restore(OS os)
+        {
+            var d = os.display;
+            if (d == null) return;
+            d.command = Command ?? "";
+            d.commandArgs = CommandArgs != null ? (string[])CommandArgs.Clone() : null;
+            d.LastDisplayedFileFolder = LastDisplayedFileFolder;
+            d.LastDisplayedFileSourceIP = LastDisplayedFileSourceIP;
+            d.scroll = Scroll;
+            d.catScroll = CatScroll;
+            d.errorCount = ErrorCount;
+            d.hasSentErrorEmail = HasSentErrorEmail;
+            d.invioableSecurityCacheString = InvioableSecurityCacheString;
+            d.invioabilityCharChangeTimer = InvioabilityCharChangeTimer;
+            d.loginDetailsCache = LoginDetailsCache;
+            d.lockLoginDisplayCache = LockLoginDisplayCache;
+            os.displayCache = DisplayCache;
+        }
+    }
+
+    // ── NetMap overlay snapshot ────────────────────────────────────
+    internal sealed class NetmapSnapshot
+    {
+        internal List<int> VisibleNodes;
+        internal HashSet<int> VisibleSet;
+        internal Computer LastAddedNode;
+
+        internal static NetmapSnapshot Capture(OS os)
+        {
+            var nm = os.netMap;
+            var s = new NetmapSnapshot();
+            s.VisibleNodes = nm != null && nm.visibleNodes != null
+                ? new List<int>(nm.visibleNodes) : new List<int>();
+            s.VisibleSet = new HashSet<int>(s.VisibleNodes);
+            s.LastAddedNode = nm != null ? nm.lastAddedNode : null;
+            return s;
+        }
+
+        internal void Restore(OS os)
+        {
+            var nm = os.netMap;
+            if (nm == null) return;
+            if (nm.visibleNodes == null) nm.visibleNodes = new List<int>();
+            nm.visibleNodes.Clear();
+            nm.visibleNodes.AddRange(VisibleNodes);
+            nm.lastAddedNode = LastAddedNode;
+        }
+    }
+
+    // ── RAM overlay snapshot ───────────────────────────────────────
+    internal sealed class ExeState
+    {
+        internal ExeModule Exe;
+        internal int RamCost;
+        internal float Fade;
+        internal bool IsExiting;
+        internal bool NeedsRemoval;
+        internal float MoveUpBy;
+    }
+
+    internal sealed class RamSnapshot
+    {
+        internal List<ExeState> Exes = new List<ExeState>();
+        internal HashSet<ExeModule> ExeSet = new HashSet<ExeModule>();
+
+        internal static RamSnapshot Capture(OS os)
+        {
+            var s = new RamSnapshot();
+            for (int i = 0; i < os.exes.Count; i++)
+            {
+                var e = os.exes[i];
+                if (e == null) continue;
+                s.Exes.Add(new ExeState
+                {
+                    Exe = e,
+                    RamCost = e.ramCost,
+                    Fade = e.fade,
+                    IsExiting = e.isExiting,
+                    NeedsRemoval = e.needsRemoval,
+                    MoveUpBy = e.moveUpBy
+                });
+                s.ExeSet.Add(e);
+            }
+            return s;
+        }
+
+        internal void RestoreFields(ExeState st)
+        {
+            var e = st.Exe;
+            e.ramCost = st.RamCost;
+            e.fade = st.Fade;
+            e.isExiting = st.IsExiting;
+            e.needsRemoval = st.NeedsRemoval;
+            e.moveUpBy = st.MoveUpBy;
+        }
+    }
+
     /// <summary>
     /// unshare 容器进程：存在于 os.exes 中（可被 ps / kill / pkill / killall 管理）。
-    /// 每个启用的命名空间在对应的 UI 模块上叠加绘制一层容器层；
-    /// 进程被杀掉/移除后，层随之消失。
+    /// 每个启用的命名空间在对应模块上形成一层真实的 OverlayFS 式层：
+    /// 创建时对下层状态做快照，之后的变化都属于上层，进程退出时回滚到快照。
+    /// 支持嵌套（-- 子命令），子层退出只移除自身，父层退出会级联移除子层。
     /// </summary>
     internal sealed class UnshareExe : ExeModule
     {
+        internal OS HostOs;
         internal bool NsDisplay;
         internal bool NsRam;
         internal bool NsNetmap;
         internal bool Active = true;
+        internal int Depth = 1;
+        internal UnshareExe Parent;
 
-        internal UnshareExe(Rectangle location, OS os, bool display, bool ram, bool netmap)
+        internal DisplaySnapshot DispSnap;
+        internal RamSnapshot RamSnap;
+        internal NetmapSnapshot NetSnap;
+        internal int RamCapacity;
+
+        internal UnshareExe(Rectangle location, OS os, bool display, bool ram, bool netmap, UnshareExe parent)
             : base(location, os)
         {
+            HostOs = os;
             NsDisplay = display;
             NsRam = ram;
             NsNetmap = netmap;
+            Parent = parent;
+            Depth = parent != null ? parent.Depth + 1 : 1;
+            RamCapacity = os.totalRam;
             IdentifierName = "unshare";
             targetIP = os.thisComputer.ip;
             ramCost = 34;
+
+            // 快照必须在进程加入 os.exes 之前抓取（下层不含自身）
+            if (display) DispSnap = DisplaySnapshot.Capture(os);
+            if (ram) RamSnap = RamSnapshot.Capture(os);
+            if (netmap) NetSnap = NetmapSnapshot.Capture(os);
         }
 
         public override void LoadContent()
@@ -36,10 +189,7 @@ namespace Coreutils
 
         public override void Killed()
         {
-            Active = false;
-            NsDisplay = false;
-            NsRam = false;
-            NsNetmap = false;
+            UnshareManager.OnDie(this);
             base.Killed();
         }
 
@@ -48,19 +198,412 @@ namespace Coreutils
             base.Draw(t);
             this.drawOutline();
             this.drawTarget("ns:");
-            var parts = new List<string>();
-            if (NsDisplay) parts.Add("display");
-            if (NsRam) parts.Add("ram");
-            if (NsNetmap) parts.Add("netmap");
-            string s = parts.Count > 0 ? string.Join(" ", parts.ToArray()) : "(none)";
+            string flags = (NsDisplay ? "display " : "") + (NsRam ? "ram " : "") + (NsNetmap ? "netmap " : "");
+            flags = flags.Trim();
+            if (flags.Length == 0) flags = "(none)";
+            string s = "L" + Depth + " " + flags;
             if (spriteBatch != null && GuiData.tinyfont != null)
                 spriteBatch.DrawString(GuiData.tinyfont, s,
                     new Vector2(bounds.X + 4, bounds.Y + 16), os.semiTransText);
         }
     }
 
+    internal static class UnshareManager
+    {
+        private static readonly object Sync = new object();
+        // 上层（ram 层）创建的进程 -> 该层
+        private static readonly Dictionary<ExeModule, UnshareExe> RamOwner =
+            new Dictionary<ExeModule, UnshareExe>();
+
+        internal static UnshareExe FindActiveRamLayer(OS os)
+        {
+            UnshareExe best = null;
+            if (os == null || os.exes == null) return null;
+            for (int i = 0; i < os.exes.Count; i++)
+            {
+                var u = os.exes[i] as UnshareExe;
+                if (u == null || !u.Active || u.isExiting || !u.NsRam) continue;
+                if (best == null || u.Depth >= best.Depth) best = u;
+            }
+            return best;
+        }
+
+        internal static int RamUsed(OS os, UnshareExe layer)
+        {
+            int used = 0;
+            lock (Sync)
+            {
+                if (os == null || os.exes == null) return 0;
+                for (int i = 0; i < os.exes.Count; i++)
+                {
+                    var e = os.exes[i];
+                    UnshareExe owner;
+                    if (RamOwner.TryGetValue(e, out owner) && owner == layer)
+                        used += e.ramCost;
+                }
+            }
+            return used;
+        }
+
+        internal static bool IsOwnedByLayer(ExeModule exe, UnshareExe layer)
+        {
+            lock (Sync)
+            {
+                UnshareExe owner;
+                return RamOwner.TryGetValue(exe, out owner) && owner == layer;
+            }
+        }
+
+        internal static void AssignOwner(ExeModule exe, UnshareExe layer)
+        {
+            lock (Sync) { RamOwner[exe] = layer; }
+        }
+
+        internal static void RemoveOwnerFor(ExeModule exe)
+        {
+            lock (Sync)
+            {
+                RamOwner.Remove(exe);
+                if (RamOwner.Count > 0 && exe is UnshareExe)
+                {
+                    var remove = new List<ExeModule>();
+                    foreach (var kv in RamOwner) if (kv.Value == (UnshareExe)exe) remove.Add(kv.Key);
+                    foreach (var k in remove) RamOwner.Remove(k);
+                }
+            }
+        }
+
+        internal static void ClearOwnedBy(UnshareExe layer)
+        {
+            lock (Sync)
+            {
+                var remove = new List<ExeModule>();
+                foreach (var kv in RamOwner) if (kv.Value == layer) remove.Add(kv.Key);
+                foreach (var k in remove) RamOwner.Remove(k);
+            }
+        }
+
+        internal static void PruneAndRestoreRam(OS os)
+        {
+            lock (Sync)
+            {
+                if (os == null || os.exes == null) return;
+                if (RamOwner.Count == 0) return;
+                var present = new HashSet<ExeModule>(os.exes);
+                var stale = new List<ExeModule>();
+                foreach (var kv in RamOwner)
+                    if (!present.Contains(kv.Key)) stale.Add(kv.Key);
+                foreach (var k in stale) RamOwner.Remove(k);
+
+                foreach (var kv in RamOwner)
+                {
+                    var owner = kv.Value;
+                    if (owner != null && owner.Active && !owner.isExiting && kv.Key != null)
+                        os.ramAvaliable += kv.Key.ramCost;
+                }
+            }
+        }
+
+        // ── Harmony hooks ──────────────────────────────────────────
+        internal static bool AddExePrefix(OS __instance, ExeModule exe)
+        {
+            try
+            {
+                if (__instance == null || exe == null) return true;
+                var os = __instance;
+                var comp = os.connectedComp ?? os.thisComputer;
+                if (exe.needsProxyAccess && comp != null && comp.proxyActive)
+                {
+                    os.write(LocaleTerms.Loc("Proxy Active -- Cannot Execute"));
+                    return false;
+                }
+
+                var layer = FindActiveRamLayer(os);
+                if (layer == null) return true; // 无 ram 层：走游戏原始逻辑
+
+                int used = RamUsed(os, layer);
+                int cap = layer.RamCapacity > 0 ? layer.RamCapacity : os.totalRam;
+                if (used + exe.ramCost > cap)
+                {
+                    os.ram.FlashMemoryWarning();
+                    os.write(LocaleTerms.Loc("Insufficient Memory"));
+                    return false;
+                }
+
+                exe.LoadContent();
+                os.exes.Add(exe);
+                AssignOwner(exe, layer);
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        internal static void UpdatePostfix(OS __instance)
+        {
+            try { PruneAndRestoreRam(__instance); }
+            catch { }
+        }
+
+        // ── Lifecycle / rollback ───────────────────────────────────
+        internal static void OnDie(UnshareExe root)
+        {
+            if (root == null || !root.Active) return;
+            root.Active = false;
+
+            // 先级联退出所有子层（从最深层开始）
+            var descendants = new List<UnshareExe>();
+            CollectDescendants(root, descendants);
+            descendants.Sort(delegate(UnshareExe a, UnshareExe b) { return b.Depth.CompareTo(a.Depth); });
+            foreach (var d in descendants)
+            {
+                if (!d.Active) { RemoveFromOs(d); continue; }
+                d.Active = false;
+                RollbackLayers(d);
+                ClearNs(d);
+                RemoveFromOs(d);
+                RemoveOwnerFor(d);
+            }
+
+            RollbackLayers(root);
+            ClearNs(root);
+        }
+
+        private static void ClearNs(UnshareExe u)
+        {
+            u.NsDisplay = false;
+            u.NsRam = false;
+            u.NsNetmap = false;
+        }
+
+        private static void RemoveFromOs(UnshareExe u)
+        {
+            try
+            {
+                var os = u.HostOs;
+                if (os != null && os.exes != null)
+                {
+                    while (os.exes.Contains(u)) os.exes.Remove(u);
+                }
+            }
+            catch { }
+        }
+
+        private static void CollectDescendants(UnshareExe root, List<UnshareExe> list)
+        {
+            try
+            {
+                var os = root.HostOs;
+                if (os == null || os.exes == null) return;
+                for (int i = 0; i < os.exes.Count; i++)
+                {
+                    var u = os.exes[i] as UnshareExe;
+                    if (u == null || u == root) continue;
+                    var p = u.Parent;
+                    while (p != null)
+                    {
+                        if (p == root) { list.Add(u); break; }
+                        p = p.Parent;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void RollbackLayers(UnshareExe u)
+        {
+            try { if (u.NsDisplay && u.DispSnap != null) u.DispSnap.Restore(u.HostOs); } catch { }
+            try { if (u.NsNetmap && u.NetSnap != null) u.NetSnap.Restore(u.HostOs); } catch { }
+            try { if (u.NsRam && u.RamSnap != null) RollbackRam(u); } catch { }
+            ClearOwnedBy(u);
+        }
+
+        private static void RollbackRam(UnshareExe layer)
+        {
+            var os = layer.HostOs;
+            var snap = layer.RamSnap;
+            if (os == null || os.exes == null || snap == null) return;
+
+            // 移除非快照中的进程（即该层内新建的进程）；自身由调用者（Kill）移除
+            var toRemove = new List<ExeModule>();
+            for (int i = 0; i < os.exes.Count; i++)
+            {
+                var e = os.exes[i];
+                if (e == null || e == layer) continue;
+                if (!snap.ExeSet.Contains(e)) toRemove.Add(e);
+            }
+            foreach (var e in toRemove)
+            {
+                if (!os.exes.Contains(e)) continue;
+                if (e is UnshareExe)
+                {
+                    var u = (UnshareExe)e;
+                    if (u.Active)
+                    {
+                        try { OnDie(u); } catch { }
+                    }
+                }
+                else
+                {
+                    try { e.Killed(); } catch { }
+                }
+                try { while (os.exes.Contains(e)) os.exes.Remove(e); } catch { }
+                RemoveOwnerFor(e);
+            }
+
+            // 清理本层残留的 ownership
+            ClearOwnedBy(layer);
+
+            // 恢复快照中缺失的进程与字段
+            for (int i = 0; i < snap.Exes.Count; i++)
+            {
+                var st = snap.Exes[i];
+                if (st.Exe == null) continue;
+                if (!os.exes.Contains(st.Exe))
+                {
+                    int idx = Math.Min(i, os.exes.Count);
+                    os.exes.Insert(idx, st.Exe);
+                }
+                snap.RestoreFields(st);
+            }
+        }
+
+        internal static void DrawLayers(OS os)
+        {
+            if (os == null || os.exes == null) return;
+            int dIdx = 0, rIdx = 0, nIdx = 0;
+            for (int i = 0; i < os.exes.Count; i++)
+            {
+                var u = os.exes[i] as UnshareExe;
+                if (u == null || !u.Active || u.isExiting) continue;
+                if (u.NsDisplay)
+                    DrawLayer(os, os.display, u, dIdx++, 0, new Color(255, 40, 200), "display");
+                if (u.NsRam)
+                    DrawLayer(os, os.ram, u, rIdx++, 1, new Color(0, 200, 255), "ram");
+                if (u.NsNetmap)
+                    DrawLayer(os, os.netMap, u, nIdx++, 2, new Color(255, 160, 0), "netmap");
+            }
+        }
+
+        private static void DrawLayer(OS os, Module mod, UnshareExe owner, int layerIndex, int kind, Color color, string label)
+        {
+            if (mod == null || !mod.visible) return;
+            var sb = mod.spriteBatch ?? GuiData.spriteBatch;
+            if (sb == null || Utils.white == null) return;
+
+            Rectangle full = new Rectangle(
+                mod.bounds.X,
+                mod.bounds.Y - Module.PANEL_HEIGHT,
+                mod.bounds.Width,
+                mod.bounds.Height + Module.PANEL_HEIGHT);
+            int inset = 2 + (owner.Depth - 1) * 4 + layerIndex * 2;
+            var r = new Rectangle(full.X + inset, full.Y + inset,
+                full.Width - inset * 2, full.Height - inset * 2);
+            if (r.Width <= 4 || r.Height <= 4) return;
+
+            // 半透明带色容器层
+            sb.Draw(Utils.white, r, color * 0.14f);
+            Outline(sb, r, 2, color * 0.85f);
+            var inner = new Rectangle(r.X + 4, r.Y + 4, r.Width - 8, r.Height - 8);
+            if (inner.Width > 4 && inner.Height > 4)
+                Outline(sb, inner, 1, color * 0.45f);
+
+            string extra = "";
+            if (kind == 1)
+            {
+                int used = RamUsed(os, owner);
+                int cap = owner.RamCapacity > 0 ? owner.RamCapacity : os.totalRam;
+                extra = " " + used + "/" + cap + "mb";
+                // 在 RAM 信息条下缘画一条本层占用条
+                try
+                {
+                    if (os.ram != null)
+                    {
+                        var infoBar = new Rectangle(os.ram.bounds.X + 1, os.ram.bounds.Y + 1,
+                            os.ram.bounds.Width - 2, RamModule.contentStartOffset);
+                        float frac = cap > 0 ? Math.Min(1f, (float)used / cap) : 0f;
+                        int w = (int)(infoBar.Width * frac);
+                        if (w > 0)
+                            sb.Draw(Utils.white, new Rectangle(infoBar.X, infoBar.Y + infoBar.Height - 4, w, 3),
+                                color * 0.9f);
+                    }
+                }
+                catch { }
+            }
+            else if (kind == 2)
+            {
+                // 叠加层上标出本层新发现的节点
+                try
+                {
+                    int added = DrawNetmapMarkers(os, owner, sb, color);
+                    if (added > 0) extra = " +" + added;
+                }
+                catch { }
+            }
+
+            var font = GuiData.tinyfont ?? GuiData.detailfont;
+            if (font != null)
+            {
+                string txt = "unshare:" + label + " L" + owner.Depth + extra + " [PID " + owner.PID + "]";
+                Vector2 sz = font.MeasureString(txt);
+                int lineH = (int)sz.Y + 1;
+                if (lineH < 12) lineH = 12;
+                var pos = new Vector2(full.X + full.Width - sz.X - 5, full.Y + 2 + (owner.Depth - 1) * lineH);
+                sb.Draw(Utils.white, new Rectangle((int)pos.X - 3, (int)pos.Y - 1,
+                    (int)sz.X + 6, (int)sz.Y + 2), new Color(0, 0, 0, 150));
+                sb.DrawString(font, txt, pos, color);
+            }
+        }
+
+        private static int DrawNetmapMarkers(OS os, UnshareExe owner, SpriteBatch sb, Color color)
+        {
+            var nm = os.netMap;
+            if (nm == null || nm.nodes == null || nm.visibleNodes == null || owner.NetSnap == null) return 0;
+            int count = 0;
+            for (int k = 0; k < nm.visibleNodes.Count; k++)
+            {
+                int idx = nm.visibleNodes[k];
+                if (idx < 0 || idx >= nm.nodes.Count) continue;
+                if (owner.NetSnap.VisibleSet.Contains(idx)) continue;
+                var node = nm.nodes[idx];
+                if (node == null || node.disabled) continue;
+                count++;
+                Vector2 np = nm.GetNodeDrawPos(node, idx);
+                int nx = nm.bounds.X + (int)np.X;
+                int ny = nm.bounds.Y + (int)np.Y;
+                var nr = new Rectangle(nx - 1, ny - 1, NetworkMap.NODE_SIZE + 2, NetworkMap.NODE_SIZE + 2);
+                sb.Draw(Utils.white, nr, color * 0.18f);
+                Outline(sb, nr, 2, color * 0.95f);
+            }
+            return count;
+        }
+
+        private static void Outline(SpriteBatch sb, Rectangle r, int thickness, Color c)
+        {
+            if (r.Width <= 0 || r.Height <= 0) return;
+            sb.Draw(Utils.white, new Rectangle(r.X, r.Y, r.Width, thickness), c);
+            sb.Draw(Utils.white, new Rectangle(r.X, r.Bottom - thickness, r.Width, thickness), c);
+            sb.Draw(Utils.white, new Rectangle(r.X, r.Y, thickness, r.Height), c);
+            sb.Draw(Utils.white, new Rectangle(r.Right - thickness, r.Y, thickness, r.Height), c);
+        }
+    }
+
+    internal static class UnshareLayersHook
+    {
+        // OS.drawModules postfix：在所有原有模块/EXE 之上叠加 unshare 容器层
+        internal static void Postfix(OS __instance)
+        {
+            try { UnshareManager.DrawLayers(__instance); }
+            catch { }
+        }
+    }
+
     internal static class UnshareCommand
     {
+        [ThreadStatic] private static UnshareExe _currentParent;
+
         internal static void Register()
         {
             Commands.Add("unshare", Run);
@@ -68,54 +611,62 @@ namespace Coreutils
 
         private static void Usage(Ctx c)
         {
-            c.Err.WriteLine("Usage: unshare [--display|-d] [--ram|-r] [--netmap|-n] [--all|-a]");
+            c.Err.WriteLine("Usage: unshare [--display|-d] [--ram|-r] [--netmap|-n] [--all|-a] [-- command...]");
             c.Err.WriteLine("  --display   overlay a display namespace layer");
             c.Err.WriteLine("  --ram       overlay a RAM namespace layer");
             c.Err.WriteLine("  --netmap    overlay a netmap namespace layer");
             c.Err.WriteLine("  --all       enable all three namespaces");
+            c.Err.WriteLine("  -- command  run command inside the new layer (supports nesting)");
             c.Err.WriteLine("Kill the unshare process (kill <pid> / pkill unshare) to remove its layer.");
         }
 
         private static int Run(Ctx c, string[] args)
         {
             bool d = false, r = false, n = false;
+            var child = new List<string>();
+            bool parsing = true;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
-                if (a == "--help" || a == "-h")
+                if (parsing)
                 {
-                    Usage(c);
-                    return 0;
-                }
-                if (a == "--display") { d = true; continue; }
-                if (a == "--ram") { r = true; continue; }
-                if (a == "--netmap" || a == "--net-map") { n = true; continue; }
-                if (a == "--all") { d = r = n = true; continue; }
-                if (a.Length > 1 && a[0] == '-' && a[1] != '-')
-                {
-                    bool bad = false;
-                    for (int j = 1; j < a.Length; j++)
+                    if (a == "--") { parsing = false; continue; }
+                    if (a == "--help" || a == "-h") { Usage(c); return 0; }
+                    if (a == "--display") { d = true; continue; }
+                    if (a == "--ram") { r = true; continue; }
+                    if (a == "--netmap" || a == "--net-map") { n = true; continue; }
+                    if (a == "--all") { d = r = n = true; continue; }
+                    if (a.Length > 1 && a[0] == '-' && a[1] != '-')
                     {
-                        switch (a[j])
+                        bool bad = false;
+                        for (int j = 1; j < a.Length; j++)
                         {
-                            case 'd': d = true; break;
-                            case 'r': r = true; break;
-                            case 'n': n = true; break;
-                            case 'a': d = r = n = true; break;
-                            default: bad = true; break;
+                            switch (a[j])
+                            {
+                                case 'd': d = true; break;
+                                case 'r': r = true; break;
+                                case 'n': n = true; break;
+                                case 'a': d = r = n = true; break;
+                                default: bad = true; break;
+                            }
                         }
+                        if (bad)
+                        {
+                            c.Err.WriteLine("unshare: invalid option -- '" + a + "'");
+                            Usage(c);
+                            return 1;
+                        }
+                        continue;
                     }
-                    if (bad)
+                    if (a.StartsWith("--"))
                     {
-                        c.Err.WriteLine("unshare: invalid option -- '" + a + "'");
+                        c.Err.WriteLine("unshare: unrecognized option: " + a);
                         Usage(c);
                         return 1;
                     }
-                    continue;
+                    parsing = false;
                 }
-                c.Err.WriteLine("unshare: unrecognized argument: " + a);
-                Usage(c);
-                return 1;
+                child.Add(a);
             }
 
             if (!d && !r && !n)
@@ -135,94 +686,39 @@ namespace Coreutils
             for (int i = 0; i < os.exes.Count; i++)
                 y += os.exes[i].bounds.Height;
             var location = new Rectangle(os.ram.bounds.X, y, RamModule.MODULE_WIDTH, (int)OS.EXE_MODULE_HEIGHT);
-            var exe = new UnshareExe(location, os, d, r, n);
 
-            if (os.ramAvaliable < exe.ramCost)
+            UnshareExe parent = _currentParent;
+            var exe = new UnshareExe(location, os, d, r, n, parent);
+
+            // 直接 addExe（与游戏自身在命令线程中 launchExecutable 的模式一致）
+            os.addExe(exe);
+            if (!os.exes.Contains(exe))
             {
-                c.Err.WriteLine("unshare: insufficient memory");
+                c.Err.WriteLine("unshare: failed to create namespace");
                 return 1;
             }
 
-            // 在游戏主线程执行 addExe，避免跨线程修改 os.exes
-            os.delayer.Post(ActionDelayer.NextTick(), delegate { os.addExe(exe); });
-
             string names = (d ? "display " : "") + (r ? "ram " : "") + (n ? "netmap " : "");
             names = names.Trim();
-            c.Out.WriteLine("unshare: created namespace [" + names + "] (PID " + exe.PID + ")");
-            return 0;
-        }
-    }
+            c.Out.WriteLine("unshare: created namespace [" + names + "] (PID " + exe.PID + ", layer " + exe.Depth + ")");
 
-    internal static class UnshareLayers
-    {
-        // OS.drawModules postfix：在所有原有模块/EXE 之上叠加 unshare 容器层
-        internal static void Postfix(OS __instance)
-        {
-            try
+            int code = 0;
+            if (child.Count > 0)
             {
-                if (__instance == null || __instance.exes == null) return;
-                var exes = __instance.exes;
-                int dIdx = 0, rIdx = 0, nIdx = 0;
-                for (int i = 0; i < exes.Count; i++)
+                var prev = _currentParent;
+                _currentParent = exe;
+                try
                 {
-                    var u = exes[i] as UnshareExe;
-                    if (u == null || !u.Active || u.isExiting) continue;
-                    if (u.NsDisplay)
-                        DrawLayer(__instance.display, u, dIdx++, new Color(255, 40, 200), "display");
-                    if (u.NsRam)
-                        DrawLayer(__instance.ram, u, rIdx++, new Color(0, 200, 255), "ram");
-                    if (u.NsNetmap)
-                        DrawLayer(__instance.netMap, u, nIdx++, new Color(255, 160, 0), "netmap");
+                    var argv = child.ToArray();
+                    Shell.SetDisplay(os, argv);
+                    code = Shell.ExecArgv(os, argv, c.Out, c.Err);
+                }
+                finally
+                {
+                    _currentParent = prev;
                 }
             }
-            catch { }
-        }
-
-        private static void DrawLayer(Module mod, UnshareExe owner, int layerIndex, Color color, string label)
-        {
-            if (mod == null || !mod.visible) return;
-            var sb = mod.spriteBatch ?? GuiData.spriteBatch;
-            if (sb == null || Utils.white == null) return;
-
-            Rectangle full = new Rectangle(
-                mod.bounds.X,
-                mod.bounds.Y - Module.PANEL_HEIGHT,
-                mod.bounds.Width,
-                mod.bounds.Height + Module.PANEL_HEIGHT);
-            int inset = 2 + layerIndex * 4;
-            var r = new Rectangle(full.X + inset, full.Y + inset,
-                full.Width - inset * 2, full.Height - inset * 2);
-            if (r.Width <= 4 || r.Height <= 4) return;
-
-            // 半透明容器层底色
-            sb.Draw(Utils.white, r, color * 0.14f);
-            // 外层边框
-            Outline(sb, r, 2, color * 0.85f);
-            // 内层嵌套边框（容器层）
-            var inner = new Rectangle(r.X + 4, r.Y + 4, r.Width - 8, r.Height - 8);
-            if (inner.Width > 4 && inner.Height > 4)
-                Outline(sb, inner, 1, color * 0.45f);
-
-            // 标签（模块标题栏右侧）
-            var font = GuiData.tinyfont ?? GuiData.detailfont;
-            if (font != null)
-            {
-                string txt = "unshare:" + label + " [PID " + owner.PID + "]";
-                Vector2 sz = font.MeasureString(txt);
-                var pos = new Vector2(full.X + full.Width - sz.X - 5, full.Y + 2);
-                sb.Draw(Utils.white, new Rectangle((int)pos.X - 3, (int)pos.Y - 1,
-                    (int)sz.X + 6, (int)sz.Y + 2), new Color(0, 0, 0, 150));
-                sb.DrawString(font, txt, pos, color);
-            }
-        }
-
-        private static void Outline(SpriteBatch sb, Rectangle r, int thickness, Color c)
-        {
-            if (r.Width <= 0 || r.Height <= 0) return;
-            sb.Draw(Utils.white, new Rectangle(r.X, r.Y, r.Width, thickness), c);
-            sb.Draw(Utils.white, new Rectangle(r.X, r.Bottom - thickness, r.Width, thickness), c);
-            sb.Draw(Utils.white, new Rectangle(r.X, r.Y, thickness, r.Height), c);
-            sb.Draw(Utils.white, new Rectangle(r.Right - thickness, r.Y, thickness, r.Height), c);
+            return code;
         }
     }
 }
