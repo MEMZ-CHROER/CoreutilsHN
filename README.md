@@ -2,7 +2,7 @@
 
 Hacknet 终端 coreutils 扩展 BepInEx 插件。
 
-为原版 Steam Hacknet（net472 / x86 / BepInEx 5 / 0Harmony）提供 76 条 Linux coreutils 风格命令，
+为原版 Steam Hacknet（net472 / x86 / BepInEx 5 / 0Harmony）提供 77 条 Linux coreutils 风格命令，
 支持管道、并列操作符、重定向、变量展开、`$(...)` 命令替换（含嵌套）。
 
 ## 特性
@@ -17,14 +17,14 @@ Hacknet 终端 coreutils 扩展 BepInEx 插件。
   输出被捕获后送入管道
 - **输出静默**：管道中间段完全静默，只有最后一段显示到终端
 
-## 命令列表（76 条）
+## 命令列表（77 条）
 
 | 分类 | 命令 |
 |---|---|
 | 文本处理 (22) | `cat` `head` `tail` `nl` `tac` `rev` `wc` `cut` `paste` `sort` `uniq` `comm` `cmp` `grep` `egrep` `fgrep` `sed` `strings` `tee` `count` `od` `xxd` |
 | 编码/哈希 (14) | `base32` `base64` `md5sum` `sha1sum` `sha224sum` `sha256sum` `sha384sum` `sha512sum` `sha3sum` `cksum` `crc32` `uuencode` `uudecode` `iconv` |
 | 文件 (17) | `cd` `ls` `cp` `mv` `rm` `rmdir` `mkdir` `touch` `find` `file` `stat` `basename` `dirname` `pwd` `which` `ascii` `unicode` |
-| 系统/进程/用户 (18) | `echo` `printf` `seq` `yes` `true` `false` `test` `env` `printenv` `id` `whoami` `kill` `killall` `pkill` `pgrep` `pidof` `clear` `xargs` |
+| 系统/进程/用户 (19) | `echo` `printf` `seq` `yes` `true` `false` `test` `env` `printenv` `id` `whoami` `kill` `killall` `pkill` `pgrep` `pidof` `clear` `xargs` `unshare` |
 | 网络 (6) | `ping` `nc` `netcat` `wget` `ftpget` `ftpput` |
 
 ## 构建
@@ -79,6 +79,7 @@ dotnet build CoreutilsHN.csproj
 - 网络模型：`Computer.links` 连通分量视为 LAN（`ping` 低延迟），其余 `netMap.nodes` 视为互联网可达。
   `wget`/`ftpget`/`ftpput` 直接操作游戏内主机的文件树。
 - 游戏剧情/Daemon 通过 `os.execute(...)` 发起的命令不会被拦截（只处理玩家在终端输入的原始行）。
+- `unshare [--display|-d] [--ram|-r] [--netmap|-n] [--all|-a]`：启动一个 `unshare` 进程（占用 34 RAM，在 `ps` 中可见），在对应 UI 模块（Display / RAM / Netmap）之上叠加半透明容器层；杀掉该进程（`kill <PID>` / `pkill unshare` / `killall unshare`）即移除其容器层。
 
 ## 已知限制
 

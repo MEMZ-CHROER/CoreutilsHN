@@ -21,6 +21,8 @@ namespace Coreutils
                 new HarmonyMethod(typeof(CaptureHooks), nameof(CaptureHooks.WritePrefix)), null, "Terminal.write");
             TryPatch(h, AccessTools.Method(typeof(MainMenu), "DrawBackgroundAndTitle"),
                 null, new HarmonyMethod(typeof(MenuOverlay), nameof(MenuOverlay.Postfix)), "MainMenu.DrawBackgroundAndTitle");
+            TryPatch(h, AccessTools.Method(typeof(OS), "drawModules"),
+                null, new HarmonyMethod(typeof(UnshareLayers), nameof(UnshareLayers.Postfix)), "OS.drawModules");
             var pl = AccessTools.TypeByName("Hacknet.ProgramList");
             if (pl != null)
                 TryPatch(h, AccessTools.Method(pl, "init"), null,
