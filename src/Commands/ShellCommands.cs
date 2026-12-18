@@ -55,6 +55,8 @@ namespace Coreutils
     {
         internal OS Os;
         internal UnshareExe OwnerLayer;
+        internal UnshareExe NamespaceLayer;
+        internal NsenterExe OwnerNsenter;
         internal TerminalSnapshot TermSnap;
         internal bool Active = true;
     }
@@ -75,7 +77,7 @@ namespace Coreutils
             return null;
         }
 
-        internal static ShellSession Push(OS os, UnshareExe owner)
+        internal static ShellSession Push(OS os, UnshareExe owner, UnshareExe namespaceLayer, NsenterExe ownerNsenter)
         {
             var t = os != null ? os.terminal : null;
             var snap = t != null ? TerminalSnapshot.Capture(os) : null;
@@ -95,6 +97,8 @@ namespace Coreutils
             {
                 Os = os,
                 OwnerLayer = owner,
+                NamespaceLayer = namespaceLayer,
+                OwnerNsenter = ownerNsenter,
                 TermSnap = snap,
                 Active = true
             };
@@ -125,6 +129,17 @@ namespace Coreutils
             return false;
         }
 
+        internal static bool HasActiveFor(NsenterExe nsenter)
+        {
+            if (nsenter == null) return false;
+            lock (Sync)
+            {
+                for (int i = 0; i < All.Count; i++)
+                    if (All[i].Active && All[i].OwnerNsenter == nsenter) return true;
+            }
+            return false;
+        }
+
         internal static void CloseForLayer(UnshareExe layer)
         {
             if (layer == null) return;
@@ -133,6 +148,18 @@ namespace Coreutils
             {
                 for (int i = All.Count - 1; i >= 0; i--)
                     if (All[i].Active && All[i].OwnerLayer == layer) list.Add(All[i]);
+            }
+            foreach (var s in list) Close(s);
+        }
+
+        internal static void CloseForNsenter(NsenterExe nsenter)
+        {
+            if (nsenter == null) return;
+            var list = new List<ShellSession>();
+            lock (Sync)
+            {
+                for (int i = All.Count - 1; i >= 0; i--)
+                    if (All[i].Active && All[i].OwnerNsenter == nsenter) list.Add(All[i]);
             }
             foreach (var s in list) Close(s);
         }
@@ -155,8 +182,29 @@ namespace Coreutils
                 return 1;
             }
             var cur = ShellSessions.Current(os);
-            UnshareExe owner = UnshareCommand.CurrentParent ?? (cur != null ? cur.OwnerLayer : null);
-            ShellSessions.Push(os, owner);
+            var nse = NsenterCommand.Current;
+            UnshareExe ownerLayer;
+            UnshareExe nsLayer;
+            NsenterExe ownerNs;
+            if (nse != null)
+            {
+                ownerLayer = nse.TargetLayer;
+                nsLayer = nse.UseRam ? nse.TargetLayer : null;
+                ownerNs = nse;
+            }
+            else if (cur != null)
+            {
+                ownerLayer = UnshareCommand.CurrentParent ?? cur.OwnerLayer ?? cur.NamespaceLayer;
+                nsLayer = cur.NamespaceLayer;
+                ownerNs = cur.OwnerNsenter;
+            }
+            else
+            {
+                ownerLayer = UnshareCommand.CurrentParent;
+                nsLayer = ownerLayer;
+                ownerNs = null;
+            }
+            ShellSessions.Push(os, ownerLayer, nsLayer, ownerNs);
             c.Out.WriteLine("sh: new terminal started (type 'exit' to leave)");
             return 0;
         }

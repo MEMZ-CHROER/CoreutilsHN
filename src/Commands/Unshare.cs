@@ -219,6 +219,9 @@ namespace Coreutils
         private static readonly Dictionary<ExeModule, UnshareExe> RamOwner =
             new Dictionary<ExeModule, UnshareExe>();
 
+        // nsenter 运行子命令期间强制将新进程分配到指定目标的 ram 层
+        [ThreadStatic] internal static UnshareExe ForcedRamLayer;
+
         internal static UnshareExe FindActiveRamLayer(OS os)
         {
             UnshareExe best = null;
@@ -424,7 +427,17 @@ namespace Coreutils
                     return false;
                 }
 
-                var layer = FindActiveRamLayer(os);
+                var layer = ForcedRamLayer;
+                if (layer == null || !layer.Active || layer.isExiting || !layer.NsRam)
+                    layer = null;
+                if (layer == null)
+                {
+                    var sess = ShellSessions.Current(os);
+                    if (sess != null && sess.NamespaceLayer != null &&
+                        sess.NamespaceLayer.Active && !sess.NamespaceLayer.isExiting && sess.NamespaceLayer.NsRam)
+                        layer = sess.NamespaceLayer;
+                }
+                if (layer == null) layer = FindActiveRamLayer(os);
                 if (layer == null) return true; // 无 ram 层：走游戏原始逻辑
 
                 int used = RamUsed(os, layer);
@@ -453,6 +466,126 @@ namespace Coreutils
             catch { }
             try { CheckEphemeral(__instance); }
             catch { }
+            try { CheckNsenters(__instance); }
+            catch { }
+        }
+
+        internal static bool HasPending(NsenterExe ns)
+        {
+            if (ns == null) return false;
+            var os = ns.HostOs;
+            if (os != null && os.exes != null)
+            {
+                for (int i = 0; i < ns.ChildExes.Count; i++)
+                {
+                    var e = ns.ChildExes[i];
+                    if (e == null || e == ns) continue;
+                    if (os.exes.Contains(e) && !e.isExiting && !e.needsRemoval)
+                        return true;
+                }
+            }
+            if (ShellSessions.HasActiveFor(ns)) return true;
+            return false;
+        }
+
+        internal static void CheckNsenters(OS os)
+        {
+            if (os == null || os.exes == null) return;
+            List<NsenterExe> done = null;
+            for (int i = 0; i < os.exes.Count; i++)
+            {
+                var ns = os.exes[i] as NsenterExe;
+                if (ns == null || !ns.Active) continue;
+                bool targetAlive = ns.TargetLayer != null && ns.TargetLayer.Active &&
+                    os.exes.Contains(ns.TargetLayer);
+                if (!targetAlive)
+                {
+                    if (done == null) done = new List<NsenterExe>();
+                    done.Add(ns);
+                    continue;
+                }
+                if (ns.CommandFinished && !HasPending(ns))
+                {
+                    if (done == null) done = new List<NsenterExe>();
+                    done.Add(ns);
+                }
+            }
+            if (done != null)
+            {
+                for (int i = 0; i < done.Count; i++)
+                {
+                    var ns = done[i];
+                    try { if (ns.Active) ns.Killed(); } catch { }
+                    try { while (os.exes.Contains(ns)) os.exes.Remove(ns); } catch { }
+                    RemoveOwnerFor(ns);
+                }
+            }
+        }
+
+        internal static void OnNsenterDie(NsenterExe ns)
+        {
+            if (ns == null || !ns.Active) return;
+            ns.Active = false;
+            try { ShellSessions.CloseForNsenter(ns); } catch { }
+            var os = ns.HostOs;
+            if (os != null && os.exes != null)
+            {
+                var children = new List<ExeModule>(ns.ChildExes);
+                for (int i = 0; i < children.Count; i++)
+                {
+                    var e = children[i];
+                    if (e == null || e == ns) continue;
+                    if (!os.exes.Contains(e) || e.isExiting || e.needsRemoval) continue;
+                    if (e is UnshareExe) continue; // 不误杀命名空间层自身
+                    if (e is NsenterExe)
+                    {
+                        var cns = (NsenterExe)e;
+                        try { if (cns.Active) cns.Killed(); } catch { }
+                        try { while (os.exes.Contains(cns)) os.exes.Remove(cns); } catch { }
+                        RemoveOwnerFor(cns);
+                        continue;
+                    }
+                    try { e.Killed(); } catch { }
+                    try { while (os.exes.Contains(e)) os.exes.Remove(e); } catch { }
+                    RemoveOwnerFor(e);
+                }
+            }
+            RemoveOwnerFor(ns);
+        }
+
+        internal static void DestroyNsenterNow(NsenterExe ns)
+        {
+            if (ns == null || !ns.Active) return;
+            try { ns.Killed(); } catch { }
+            try
+            {
+                var os = ns.HostOs;
+                if (os != null && os.exes != null)
+                {
+                    while (os.exes.Contains(ns)) os.exes.Remove(ns);
+                }
+                RemoveOwnerFor(ns);
+            }
+            catch { }
+        }
+
+        internal static void KillNsentersFor(UnshareExe target)
+        {
+            if (target == null || target.HostOs == null || target.HostOs.exes == null) return;
+            var os = target.HostOs;
+            var list = new List<NsenterExe>();
+            for (int i = 0; i < os.exes.Count; i++)
+            {
+                var ns = os.exes[i] as NsenterExe;
+                if (ns != null && ns.TargetLayer == target) list.Add(ns);
+            }
+            for (int i = 0; i < list.Count; i++)
+            {
+                var ns = list[i];
+                try { if (ns.Active) ns.Killed(); } catch { }
+                try { while (os.exes.Contains(ns)) os.exes.Remove(ns); } catch { }
+                RemoveOwnerFor(ns);
+            }
         }
 
         internal static bool HasPending(UnshareExe u)
@@ -518,6 +651,7 @@ namespace Coreutils
             descendants.Sort(delegate(UnshareExe a, UnshareExe b) { return b.Depth.CompareTo(a.Depth); });
             foreach (var d in descendants)
             {
+                try { KillNsentersFor(d); } catch { }
                 try { ShellSessions.CloseForLayer(d); } catch { }
                 if (!d.Active) { RemoveFromOs(d); continue; }
                 d.Active = false;
@@ -527,6 +661,7 @@ namespace Coreutils
                 RemoveOwnerFor(d);
             }
 
+            try { KillNsentersFor(root); } catch { }
             try { ShellSessions.CloseForLayer(root); } catch { }
             RollbackLayers(root);
             ClearNs(root);
@@ -858,6 +993,11 @@ namespace Coreutils
             {
                 var curSession = ShellSessions.Current(os);
                 if (curSession != null) parent = curSession.OwnerLayer;
+            }
+            if (parent == null)
+            {
+                var nse = NsenterCommand.Current;
+                if (nse != null) parent = nse.TargetLayer;
             }
             var exe = new UnshareExe(location, os, d, r, n, parent);
             if (child.Count > 0) exe.Ephemeral = true;
