@@ -193,7 +193,67 @@ namespace Coreutils
             return p == pattern.Length;
         }
 
-        internal static bool HasWild(string s) { return s.IndexOf('*') >= 0 || s.IndexOf('?') >= 0; }
+        /// <summary>Full fnmatch-style glob: *, ?, [abc], [a-z], [^...], [!...]</summary>
+        internal static bool GlobMatch(string pattern, string name)
+        {
+            return GlobMatchImpl(pattern, 0, name, 0);
+        }
+
+        private static bool GlobMatchImpl(string pat, int p, string str, int s)
+        {
+            while (p < pat.Length)
+            {
+                char c = pat[p];
+                if (c == '*')
+                {
+                    while (p < pat.Length && pat[p] == '*') p++;
+                    if (p == pat.Length) return true;
+                    for (int i = s; i <= str.Length; i++)
+                        if (GlobMatchImpl(pat, p, str, i)) return true;
+                    return false;
+                }
+                if (s >= str.Length) return false;
+                char d = str[s];
+                if (c == '?') { p++; s++; continue; }
+                if (c == '[')
+                {
+                    int close = pat.IndexOf(']', p + 1);
+                    if (close < 0)
+                    {
+                        if (d != '[') return false;
+                        p++; s++; continue;
+                    }
+                    string body = pat.Substring(p + 1, close - p - 1);
+                    bool negate = false;
+                    if (body.Length > 0 && (body[0] == '^' || body[0] == '!'))
+                    {
+                        negate = true;
+                        body = body.Substring(1);
+                    }
+                    bool match = false;
+                    for (int i = 0; i < body.Length; i++)
+                    {
+                        if (i + 2 < body.Length && body[i + 1] == '-')
+                        {
+                            if (d >= body[i] && d <= body[i + 2]) { match = true; break; }
+                            i += 2;
+                        }
+                        else if (d == body[i]) { match = true; break; }
+                    }
+                    if (match == negate) return false;
+                    p = close + 1; s++;
+                    continue;
+                }
+                if (c != d) return false;
+                p++; s++;
+            }
+            return s == str.Length;
+        }
+
+        internal static bool HasWild(string s)
+        {
+            return s.IndexOf('*') >= 0 || s.IndexOf('?') >= 0 || s.IndexOf('[') >= 0;
+        }
 
         /// <summary>Matches any bundled short flag containing ch, e.g. -rf / -Rf / -rv.</summary>
         internal static bool ShortFlag(string[] a, char ch)
@@ -218,7 +278,7 @@ namespace Coreutils
                 if (f != null) list.Add(f);
                 return list;
             }
-            foreach (var f in dir.files) if (Wild(pattern, f.name, false)) list.Add(f);
+            foreach (var f in dir.files) if (GlobMatch(pattern, f.name)) list.Add(f);
             return list;
         }
 
@@ -231,7 +291,19 @@ namespace Coreutils
                 if (f != null) list.Add(f);
                 return list;
             }
-            foreach (var f in dir.folders) if (Wild(pattern, f.name, false)) list.Add(f);
+            foreach (var f in dir.folders) if (GlobMatch(pattern, f.name)) list.Add(f);
+            return list;
+        }
+
+        /// <summary>Match a directory listing against a glob; dirs returned with trailing '/'</summary>
+        internal static List<string> GlobMatches(Folder dir, string pattern)
+        {
+            var list = new List<string>();
+            if (dir == null) return list;
+            foreach (var f in dir.folders)
+                if (GlobMatch(pattern, f.name)) list.Add(f.name + "/");
+            foreach (var f in dir.files)
+                if (GlobMatch(pattern, f.name)) list.Add(f.name);
             return list;
         }
 

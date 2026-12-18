@@ -137,7 +137,7 @@ namespace Coreutils
             return 0;
         }
 
-        private static int Test(Ctx c, string[] a)
+        internal static int Test(Ctx c, string[] a)
         {
             return EvalTest(c, a) ? 0 : 1;
         }

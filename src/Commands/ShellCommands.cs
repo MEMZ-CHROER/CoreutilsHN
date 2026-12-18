@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Hacknet;
 
 namespace Coreutils
@@ -167,18 +168,73 @@ namespace Coreutils
 
     internal static class ShellCommands
     {
+        [ThreadStatic] private static int _sourceDepth;
+
         internal static void Register()
         {
             Commands.Add("sh", Sh);
+            Commands.Add("zsh", Zsh);
             Commands.Add("exit", Exit);
+            Commands.Add("export", Export);
+            Commands.Add("unset", Unset);
+            Commands.Add("set", Set);
+            Commands.Add("shift", Shift);
+            Commands.Add("source", Source);
+            Commands.Add(".", Source);
+            Commands.Add("eval", Eval);
+            Commands.Add("alias", Alias);
+            Commands.Add("[", Bracket);
+            Commands.Add("[[", Bracket);
         }
 
         private static int Sh(Ctx c, string[] args)
         {
+            return StartSession(c, "sh: new terminal started (type 'exit' to leave)");
+        }
+
+        private static int Zsh(Ctx c, string[] args)
+        {
+            int rc = StartSession(c, "zsh: new terminal started (type 'exit' to leave)");
+            if (rc != 0) return rc;
+            try
+            {
+                var os = c.Os;
+                if (os != null)
+                {
+                    string user = (os.connectedComp ?? os.thisComputer).currentUser.name ?? "admin";
+                    string rcPath = "/home/" + user + "/.zshrc";
+                    Folder dir;
+                    var fe = Fs.ResolveFile(os, rcPath, out dir);
+                    if (fe != null)
+                    {
+                        foreach (var line in Fs.SplitLines(fe.data))
+                        {
+                            string tl = line.Trim();
+                            if (tl.Length == 0 || tl.StartsWith("#")) continue;
+                            if (IsAssignment(tl)) tl = "export " + tl;
+                            Shell.Run(tl, os);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return 0;
+        }
+
+        private static bool IsAssignment(string s)
+        {
+            int i = 0;
+            if (i >= s.Length || !(char.IsLetter(s[i]) || s[i] == '_')) return false;
+            while (i < s.Length && (char.IsLetterOrDigit(s[i]) || s[i] == '_')) i++;
+            return i < s.Length && s[i] == '=';
+        }
+
+        private static int StartSession(Ctx c, string banner)
+        {
             var os = c.Os;
             if (os == null || os.terminal == null)
             {
-                c.Err.WriteLine("sh: no terminal");
+                c.Err.WriteLine(banner.Substring(0, banner.IndexOf(':')) + ": no terminal");
                 return 1;
             }
             var cur = ShellSessions.Current(os);
@@ -205,7 +261,7 @@ namespace Coreutils
                 ownerNs = null;
             }
             ShellSessions.Push(os, ownerLayer, nsLayer, ownerNs);
-            c.Out.WriteLine("sh: new terminal started (type 'exit' to leave)");
+            c.Out.WriteLine(banner);
             return 0;
         }
 
@@ -218,8 +274,167 @@ namespace Coreutils
                 return 1;
             }
             ShellSessions.Close(s);
-            if (s.OwnerLayer == null) c.Out.WriteLine("exit");
+            if (s.OwnerLayer == null && s.OwnerNsenter == null) c.Out.WriteLine("exit");
             return 0;
+        }
+
+        // ── 变量与别名内建 ──────────────────────────────────────────
+        private static int Export(Ctx c, string[] args)
+        {
+            if (args.Length == 0)
+            {
+                foreach (var kv in c.Env.OrderBy(x => x.Key, StringComparer.Ordinal))
+                    c.Out.WriteLine("export " + kv.Key + "=\"" + kv.Value + "\"");
+                return 0;
+            }
+            foreach (var a in args)
+            {
+                int eq = a.IndexOf('=');
+                if (eq > 0)
+                {
+                    string name = a.Substring(0, eq);
+                    string val = a.Substring(eq + 1);
+                    Shell.SetSessionEnv(c.Os, name, val);
+                }
+                // 无 '=' 时仅确认已导出（SessionEnv 已合并进 Env）
+            }
+            return 0;
+        }
+
+        private static int Unset(Ctx c, string[] args)
+        {
+            foreach (var a in args)
+            {
+                int n;
+                if (int.TryParse(a, out n) && n >= 1)
+                {
+                    var pos = Shell.GetPositional(c.Os);
+                    if (pos != null && n <= pos.Count) pos[n - 1] = "";
+                    continue;
+                }
+                Shell.UnsetSessionEnv(c.Os, a);
+            }
+            return 0;
+        }
+
+        private static int Set(Ctx c, string[] args)
+        {
+            if (args.Length == 0)
+            {
+                foreach (var kv in c.Env.OrderBy(x => x.Key, StringComparer.Ordinal))
+                    c.Out.WriteLine(kv.Key + "=" + kv.Value);
+                return 0;
+            }
+            var list = args.ToList();
+            if (list.Count > 0 && list[0] == "--") list.RemoveAt(0);
+            Shell.SetPositional(c.Os, list);
+            return 0;
+        }
+
+        private static int Shift(Ctx c, string[] args)
+        {
+            int n = 1;
+            if (args.Length > 0 && int.TryParse(args[0], out n)) { }
+            var pos = Shell.GetPositional(c.Os);
+            if (pos == null || pos.Count == 0)
+            {
+                c.Err.WriteLine("shift: can't shift that many");
+                return 1;
+            }
+            n = Math.Min(n, pos.Count);
+            pos.RemoveRange(0, n);
+            return 0;
+        }
+
+        private static int Source(Ctx c, string[] args)
+        {
+            if (args.Length == 0)
+            {
+                c.Err.WriteLine("source: filename argument required");
+                return 2;
+            }
+            Folder dir;
+            var fe = Fs.ResolveFile(c.Os, args[0], out dir);
+            if (fe == null)
+            {
+                c.Err.WriteLine("source: " + args[0] + ": No such file or directory");
+                return 1;
+            }
+            if (_sourceDepth >= 32)
+            {
+                c.Err.WriteLine("source: nested source too deep");
+                return 1;
+            }
+            var prevPos = Shell.GetPositional(c.Os);
+            if (args.Length > 1) Shell.SetPositional(c.Os, args.Skip(1).ToList());
+            int last = 0;
+            _sourceDepth++;
+            try
+            {
+                foreach (var line in Fs.SplitLines(fe.data))
+                {
+                    string tl = line.Trim();
+                    if (tl.Length == 0 || tl.StartsWith("#")) continue;
+                    last = Shell.Run(tl, c.Os);
+                }
+            }
+            finally
+            {
+                _sourceDepth--;
+                Shell.SetPositional(c.Os, prevPos);
+            }
+            return last;
+        }
+
+        private static int Eval(Ctx c, string[] args)
+        {
+            string line = string.Join(" ", args);
+            return Shell.Run(line, c.Os);
+        }
+
+        private static int Alias(Ctx c, string[] args)
+        {
+            var map = Shell.GetAliases(c.Os);
+            if (args.Length == 0)
+            {
+                if (map == null) return 0;
+                foreach (var kv in map.OrderBy(x => x.Key, StringComparer.Ordinal))
+                    c.Out.WriteLine("alias " + kv.Key + "=" + kv.Value);
+                return 0;
+            }
+            foreach (var a in args)
+            {
+                int eq = a.IndexOf('=');
+                if (eq > 0)
+                {
+                    string name = a.Substring(0, eq);
+                    string val = a.Substring(eq + 1);
+                    Shell.SetAlias(c.Os, name, val);
+                }
+                else
+                {
+                    string val;
+                    if (map != null && map.TryGetValue(a, out val))
+                        c.Out.WriteLine("alias " + a + "=" + val);
+                    else
+                    {
+                        c.Err.WriteLine("alias: " + a + ": not found");
+                        return 1;
+                    }
+                }
+            }
+            return 0;
+        }
+
+        private static int Bracket(Ctx c, string[] args)
+        {
+            var list = args.ToList();
+            if (list.Count > 0)
+            {
+                string last = list[list.Count - 1];
+                if (last == "]" || last == "]]") list.RemoveAt(list.Count - 1);
+            }
+            return SystemCommands.Test(c, list.ToArray());
         }
     }
 }

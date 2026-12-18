@@ -33,6 +33,9 @@ namespace Coreutils
                 { "PWD", Fs.DisplayPath(os) }, { "SHELL", "/bin/sh" },
                 { "PATH", "/bin:/usr/bin" }, { "TERM", "hacknet" }
             };
+            var se = Shell.GetSessionEnv(os);
+            if (se != null)
+                foreach (var kv in se) Env[kv.Key] = kv.Value;
         }
 
         internal string[] StdinLines()
@@ -45,6 +48,7 @@ namespace Coreutils
         {
             if (string.IsNullOrEmpty(s) || s.IndexOf('$') < 0) return s;
             var sb = new StringBuilder();
+            var pos = Shell.GetPositional(Os);
             for (int i = 0; i < s.Length; i++)
             {
                 if (s[i] != '$') { sb.Append(s[i]); continue; }
@@ -53,16 +57,31 @@ namespace Coreutils
                     int end = s.IndexOf('}', i + 2);
                     if (end < 0) { sb.Append(s[i]); continue; }
                     string name = s.Substring(i + 2, end - i - 2);
-                    string v; sb.Append(Env.TryGetValue(name, out v) ? v : "");
+                    string ev; sb.Append(Env.TryGetValue(name, out ev) ? ev : "");
                     i = end;
                 }
                 else
                 {
                     int j = i + 1;
+                    if (j < s.Length && s[j] >= '1' && s[j] <= '9')
+                    {
+                        int idx = s[j] - '1';
+                        string pv = (pos != null && idx < pos.Count) ? pos[idx] : "";
+                        sb.Append(pv);
+                        i = j;
+                        continue;
+                    }
+                    if (j < s.Length && (s[j] == '@' || s[j] == '*' || s[j] == '#'))
+                    {
+                        if (s[j] == '#') sb.Append(pos != null ? pos.Count.ToString() : "0");
+                        else sb.Append(pos != null ? string.Join(" ", pos.ToArray()) : "");
+                        i = j;
+                        continue;
+                    }
                     while (j < s.Length && (char.IsLetterOrDigit(s[j]) || s[j] == '_')) j++;
                     if (j == i + 1) { sb.Append('$'); continue; }
                     string name = s.Substring(i + 1, j - i - 1);
-                    string v; sb.Append(Env.TryGetValue(name, out v) ? v : "");
+                    string ev; sb.Append(Env.TryGetValue(name, out ev) ? ev : "");
                     i = j - 1;
                 }
             }
@@ -73,49 +92,78 @@ namespace Coreutils
     internal static class Shell
     {
         private enum K { Word, Pipe, And, Or, Semi, Out, App }
-        private struct Tok { internal K Kind; internal string Text; }
+        private struct Tok { internal K Kind; internal string Text; internal bool Quoted; }
         private sealed class Stage { internal List<string> Args = new List<string>(); internal bool Redirect; internal bool Append; internal string Target; }
-        private sealed class Group { internal string Op; internal List<Stage> Stages; }
+
+        // ── Persistent session state (per OS) ──────────────────────
+        private static readonly Dictionary<OS, Dictionary<string, string>> SessionEnv =
+            new Dictionary<OS, Dictionary<string, string>>();
+        private static readonly Dictionary<OS, List<string>> Positional =
+            new Dictionary<OS, List<string>>();
+        private static readonly Dictionary<OS, Dictionary<string, string>> Aliases =
+            new Dictionary<OS, Dictionary<string, string>>();
+
+        internal static Dictionary<string, string> GetSessionEnv(OS os)
+        {
+            Dictionary<string, string> d;
+            return SessionEnv.TryGetValue(os, out d) ? d : null;
+        }
+
+        internal static List<string> GetPositional(OS os)
+        {
+            List<string> l;
+            return Positional.TryGetValue(os, out l) ? l : null;
+        }
+
+        internal static void SetSessionEnv(OS os, string name, string value)
+        {
+            Dictionary<string, string> d;
+            if (!SessionEnv.TryGetValue(os, out d))
+            {
+                d = new Dictionary<string, string>(StringComparer.Ordinal);
+                SessionEnv[os] = d;
+            }
+            d[name] = value;
+        }
+
+        internal static void UnsetSessionEnv(OS os, string name)
+        {
+            Dictionary<string, string> d;
+            if (SessionEnv.TryGetValue(os, out d)) d.Remove(name);
+        }
+
+        internal static void SetPositional(OS os, List<string> args)
+        {
+            if (args == null || args.Count == 0) Positional.Remove(os);
+            else Positional[os] = new List<string>(args);
+        }
+
+        internal static Dictionary<string, string> GetAliases(OS os)
+        {
+            Dictionary<string, string> d;
+            return Aliases.TryGetValue(os, out d) ? d : null;
+        }
+
+        internal static void SetAlias(OS os, string name, string value)
+        {
+            Dictionary<string, string> d;
+            if (!Aliases.TryGetValue(os, out d))
+            {
+                d = new Dictionary<string, string>(StringComparer.Ordinal);
+                Aliases[os] = d;
+            }
+            d[name] = value;
+        }
 
         // ── Command substitution $(...) ───────────────────────────────
-        //
-        // Pre-processing: finds all $( ... ) in the raw line, executes
-        // the inner command via this same shell engine (recursively,
-        // so nested $(...) works), and substitutes the result.
-        //
-        // The substitution result:
-        //   - trailing newlines are stripped
-        //   - if the result contains no whitespace: it is wrapped in
-        //     double-quotes so it becomes a single argv token
-        //   - if the result contains whitespace: it is inserted as-is
-        //     (it will be re-lexed and split into multiple tokens)
-        //
-        // The `analyze` command is asynchronous (Firewall.writeAnalyzePass
-        // posts a delayer animation coroutine, not a synchronous write),
-        // so when `analyze` appears inside $(...) we patch its output
-        // synchronously by calling writeAnalyzePass and then draining
-        // the delayer via RunAllDelayedActions() to get the text.
-
-        /// <summary>
-        /// Expand all $( ...) command substitutions in <paramref name="line"/>.
-        /// Recursion-safe: calls itself for nested $(...).
-        /// </summary>
         internal static string ExpandSubstitutions(string line, OS os)
         {
-            // Scan for unquoted $( ... ) pairs (handle nested parens).
-            // We walk the string and track:
-            //   inSingle / inDouble – quote state
-            //   parenDepth        – nesting depth of ( )
-            // When we see '$' followed by '(' we record the start position
-            // and find the matching ')' (accounting for nesting and quotes).
             var sb = new StringBuilder();
             int i = 0;
             while (i < line.Length)
             {
-                // Check for $( sequence
                 if (line[i] == '$' && i + 1 < line.Length && line[i + 1] == '(')
                 {
-                    // Find matching close paren
                     int depth = 1, j = i + 2;
                     bool inS = false, inD = false;
                     while (j < line.Length && depth > 0)
@@ -134,26 +182,16 @@ namespace Coreutils
                     }
                     if (depth == 0)
                     {
-                        // inner = line[i+2 .. j-1]
                         string inner = line.Substring(i + 2, j - i - 3);
                         string result = RunSubstitution(inner, os);
-                        // Format result: strip trailing newlines
                         result = result.TrimEnd('\n', '\r');
                         if (result.IndexOf(' ') >= 0 || result.IndexOf('\t') >= 0 || result.IndexOf('\n') >= 0)
-                        {
-                            // multi-word or multi-line: wrap in double-quotes
-                            // so it becomes a single argv token
                             sb.Append('"').Append(result.Replace("\"", "\\\"")).Append('"');
-                        }
                         else
-                        {
-                            // single token: quote it
                             sb.Append('"').Append(result.Replace("\"", "\\\"")).Append('"');
-                        }
                         i = j;
                         continue;
                     }
-                    // Unmatched $( — emit literal
                     sb.Append(line[i]);
                     i++;
                     continue;
@@ -165,32 +203,18 @@ namespace Coreutils
             return sb.ToString();
         }
 
-        /// <summary>
-        /// Execute a single inner command string as a substitution.
-        /// Returns the captured stdout (newlines stripped on the caller side).
-        /// </summary>
         private static string RunSubstitution(string inner, OS os)
         {
-            // Recursively expand any nested $(...)
             inner = ExpandSubstitutions(inner, os);
-            // Tokenize
             var toks = Lex(inner);
-            if (toks.Count == 0) return "";
-            // Group parse
-            var groups = Parse(toks);
-            // Run all groups (last group's stdout is the result)
-            int prevCode = 0;
+            toks = ExpandGlobs(toks, os);
+            var program = ParseProgram(toks);
             var origSink = Sink;
             var buf = new StringBuilder();
             Sink = delegate(OS o, string s) { buf.Append(s).Append('\n'); };
             try
             {
-                foreach (var g in groups)
-                {
-                    bool run = g.Op == ";" || (g.Op == "&&" && prevCode == 0) || (g.Op == "||" && prevCode != 0);
-                    if (run)
-                        prevCode = RunPipe(g.Stages, os);
-                }
+                ExecStmt(program, os);
             }
             finally
             {
@@ -203,46 +227,46 @@ namespace Coreutils
         {
             var toks = Lex(line);
             if (toks.Count == 0) return false;
-            // Any $( sequence makes this a shell line
             if (line.IndexOf("$(", StringComparison.Ordinal) >= 0) return true;
-            // Any non-word token (pipe, &&, ;, >) → shell line
             foreach (var t in toks) if (t.Kind != K.Word) return true;
-            // First word is a registered coreutils command → shell line
             return toks[0].Kind == K.Word && Commands.Map.ContainsKey(toks[0].Text);
         }
 
-        internal static void Run(string line, OS os)
+        internal static int Run(string line, OS os)
         {
             try { os.validCommand = true; } catch { }
-            // Expand command substitutions before lexing
             line = ExpandSubstitutions(line, os);
-            var groups = Parse(Lex(line));
-            int prev = 0; string op = ";";
-            foreach (var g in groups)
-            {
-                bool run = op == ";" || (op == "&&" && prev == 0) || (op == "||" && prev != 0);
-                if (run) prev = RunPipe(g.Stages, os);
-                op = g.Op;
-            }
+            var toks = Lex(line);
+            toks = ExpandGlobs(toks, os);
+            var program = ParseProgram(toks);
+            return ExecStmt(program, os);
         }
 
+        // ── Lexer ────────────────────────────────────────────────────
         private static List<Tok> Lex(string s)
         {
             var list = new List<Tok>();
             var sb = new StringBuilder();
-            bool any = false;
-            Action flush = delegate { if (any) { list.Add(new Tok { Kind = K.Word, Text = sb.ToString() }); sb.Length = 0; any = false; } };
+            bool any = false, quoted = false;
+            Action flush = delegate
+            {
+                if (any)
+                {
+                    list.Add(new Tok { Kind = K.Word, Text = sb.ToString(), Quoted = quoted });
+                    sb.Length = 0; any = false; quoted = false;
+                }
+            };
             for (int i = 0; i < s.Length; i++)
             {
                 char c = s[i];
                 if (c == ' ' || c == '\t') { flush(); continue; }
                 if (c == '\'' || c == '"')
                 {
-                    char q = c; any = true; i++;
+                    char q = c; any = true; quoted = true; i++;
                     while (i < s.Length && s[i] != q) { sb.Append(s[i]); i++; }
                     continue;
                 }
-                if (c == '\\' && i + 1 < s.Length) { sb.Append(s[i + 1]); i++; any = true; continue; }
+                if (c == '\\' && i + 1 < s.Length) { sb.Append(s[i + 1]); i++; any = true; quoted = true; continue; }
                 if (c == '|')
                 {
                     flush();
@@ -271,43 +295,284 @@ namespace Coreutils
             return list;
         }
 
-        private static List<Group> Parse(List<Tok> toks)
+        // ── Glob expansion ───────────────────────────────────────────
+        private static bool HasGlobMeta(string s)
         {
-            var result = new List<Group>();
-            var stages = new List<Stage> { new Stage() };
-            string pending = ";";
-            bool expectTarget = false;
+            return s.IndexOf('*') >= 0 || s.IndexOf('?') >= 0 || s.IndexOf('[') >= 0;
+        }
+
+        private static List<Tok> ExpandGlobs(List<Tok> toks, OS os)
+        {
+            var outList = new List<Tok>(toks.Count);
             foreach (var t in toks)
             {
-                if (t.Kind == K.Word)
+                if (t.Kind != K.Word || t.Quoted || !HasGlobMeta(t.Text))
                 {
-                    var st = stages[stages.Count - 1];
-                    if (expectTarget) { st.Target = t.Text; expectTarget = false; }
-                    else st.Args.Add(t.Text);
+                    outList.Add(t);
                     continue;
                 }
-                if (expectTarget) { stages[stages.Count - 1].Target = ""; expectTarget = false; }
-                switch (t.Kind)
+                var matches = GlobExpand(t.Text, os);
+                if (matches.Count == 0)
                 {
-                    case K.Pipe: stages.Add(new Stage()); break;
-                    case K.Out:
-                    case K.App:
-                        {
-                            var st = stages[stages.Count - 1];
-                            st.Redirect = true; st.Append = t.Kind == K.App; expectTarget = true;
-                            break;
-                        }
-                    default:
-                        result.Add(new Group { Op = pending, Stages = stages });
-                        pending = t.Kind == K.And ? "&&" : (t.Kind == K.Or ? "||" : ";");
-                        stages = new List<Stage> { new Stage() };
-                        break;
+                    outList.Add(t);
+                    continue;
                 }
+                foreach (var m in matches)
+                    outList.Add(new Tok { Kind = K.Word, Text = m, Quoted = false });
             }
-            result.Add(new Group { Op = pending, Stages = stages });
+            return outList;
+        }
+
+        private static List<string> GlobExpand(string pattern, OS os)
+        {
+            var result = new List<string>();
+            string dirPart = Fs.DirName(pattern);
+            string basePat = Fs.BaseName(pattern);
+            if (basePat.Length == 0 || !HasGlobMeta(basePat)) return result;
+            Folder dir = Fs.ResolveDir(os, dirPart == "." ? "" : dirPart);
+            if (dir == null) return result;
+            var names = Fs.GlobMatches(dir, basePat);
+            foreach (var n in names)
+                result.Add(dirPart == "." ? n : Fs.JoinPath(dirPart, n));
             return result;
         }
 
+        // ── Control-flow AST ─────────────────────────────────────────
+        private abstract class Stmt { internal string Op = ";"; }
+        private sealed class SeqStmt : Stmt { internal List<Stmt> Items = new List<Stmt>(); }
+        private sealed class PipelineStmt : Stmt { internal List<Stage> Stages = new List<Stage>(); }
+        private sealed class IfStmt : Stmt { internal Stmt Cond; internal Stmt Then; internal Stmt Else; }
+        private sealed class ForStmt : Stmt { internal string Var; internal List<string> Words; internal Stmt Body; }
+        private sealed class WhileStmt : Stmt { internal Stmt Cond; internal Stmt Body; }
+
+        private static readonly HashSet<string> ControlKeywords =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "if", "then", "else", "fi", "for", "in", "do", "done", "while"
+            };
+
+        private static bool IsControlKeyword(string w)
+        {
+            return ControlKeywords.Contains(w);
+        }
+
+        private static Stmt ParseProgram(List<Tok> toks)
+        {
+            int i = 0;
+            return ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal));
+        }
+
+        private static SeqStmt ParseSeq(List<Tok> toks, ref int i, HashSet<string> stops)
+        {
+            var seq = new List<Stmt>();
+            string pendingOp = ";";
+            while (i < toks.Count)
+            {
+                bool sep = false;
+                while (i < toks.Count && toks[i].Kind != K.Word)
+                {
+                    if (toks[i].Kind == K.And) { pendingOp = "&&"; sep = true; }
+                    else if (toks[i].Kind == K.Or) { pendingOp = "||"; sep = true; }
+                    else if (toks[i].Kind == K.Semi) { pendingOp = ";"; sep = true; }
+                    i++;
+                }
+                if (i >= toks.Count) break;
+                if (toks[i].Kind == K.Word && stops != null && stops.Contains(toks[i].Text)) break;
+                var st = ParseStmt(toks, ref i);
+                if (st != null) { st.Op = pendingOp; seq.Add(st); }
+                pendingOp = ";";
+            }
+            var s = new SeqStmt { Items = seq };
+            return s;
+        }
+
+        private static Stmt ParseStmt(List<Tok> toks, ref int i)
+        {
+            if (i < toks.Count && toks[i].Kind == K.Word)
+            {
+                string kw = toks[i].Text;
+                if (kw == "if") return ParseIf(toks, ref i);
+                if (kw == "for") return ParseFor(toks, ref i);
+                if (kw == "while") return ParseWhile(toks, ref i);
+            }
+            return ParsePipeline(toks, ref i);
+        }
+
+        private static void SkipSeparators(List<Tok> toks, ref int i)
+        {
+            while (i < toks.Count && toks[i].Kind != K.Word) i++;
+        }
+
+        private static bool TryConsumeWord(List<Tok> toks, ref int i, string word)
+        {
+            if (i < toks.Count && toks[i].Kind == K.Word && toks[i].Text == word)
+            {
+                i++;
+                return true;
+            }
+            return false;
+        }
+
+        private static Stmt ParseIf(List<Tok> toks, ref int i)
+        {
+            int start = i;
+            i++; // 'if'
+            var cond = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "then" });
+            if (!TryConsumeWord(toks, ref i, "then"))
+            {
+                // fallback: treat `if` as a plain command word
+                i = start;
+                return ParsePipeline(toks, ref i);
+            }
+            var thenB = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "else", "fi" });
+            Stmt elseB = null;
+            if (TryConsumeWord(toks, ref i, "else"))
+                elseB = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "fi" });
+            TryConsumeWord(toks, ref i, "fi");
+            return new IfStmt { Cond = cond, Then = thenB, Else = elseB };
+        }
+
+        private static Stmt ParseFor(List<Tok> toks, ref int i)
+        {
+            i++; // 'for'
+            string var = "x";
+            if (i < toks.Count && toks[i].Kind == K.Word)
+            {
+                var = toks[i].Text;
+                i++;
+            }
+            var words = new List<string>();
+            bool hasIn = false;
+            if (TryConsumeWord(toks, ref i, "in"))
+            {
+                hasIn = true;
+                while (i < toks.Count && toks[i].Kind == K.Word && !IsControlKeyword(toks[i].Text))
+                {
+                    words.Add(toks[i].Text);
+                    i++;
+                }
+            }
+            SkipSeparators(toks, ref i);
+            if (!TryConsumeWord(toks, ref i, "do"))
+            {
+                if (hasIn) return new ForStmt { Var = var, Words = words, Body = new SeqStmt() };
+                return new ForStmt { Var = var, Words = null, Body = new SeqStmt() };
+            }
+            var body = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "done" });
+            TryConsumeWord(toks, ref i, "done");
+            return new ForStmt { Var = var, Words = words.Count > 0 || !hasIn ? words : null, Body = body };
+        }
+
+        private static Stmt ParseWhile(List<Tok> toks, ref int i)
+        {
+            i++; // 'while'
+            var cond = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "do" });
+            if (!TryConsumeWord(toks, ref i, "do"))
+                return new WhileStmt { Cond = cond, Body = new SeqStmt() };
+            var body = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "done" });
+            TryConsumeWord(toks, ref i, "done");
+            return new WhileStmt { Cond = cond, Body = body };
+        }
+
+        private static PipelineStmt ParsePipeline(List<Tok> toks, ref int i)
+        {
+            var p = new PipelineStmt();
+            var st = new Stage();
+            bool expectTarget = false;
+            while (i < toks.Count)
+            {
+                var t = toks[i];
+                if (t.Kind == K.Word)
+                {
+                    if (st.Args.Count == 0 && !st.Redirect && !expectTarget && IsControlKeyword(t.Text))
+                        break;
+                    if (expectTarget) { st.Target = t.Text; expectTarget = false; i++; continue; }
+                    st.Args.Add(t.Text);
+                    i++;
+                    continue;
+                }
+                if (t.Kind == K.Pipe)
+                {
+                    p.Stages.Add(st);
+                    st = new Stage();
+                    i++;
+                    continue;
+                }
+                if (expectTarget) { st.Target = ""; expectTarget = false; }
+                if (t.Kind == K.Out || t.Kind == K.App)
+                {
+                    st.Redirect = true; st.Append = t.Kind == K.App;
+                    expectTarget = true;
+                    i++;
+                    continue;
+                }
+                break; // && || ; or anything else ends this pipeline
+            }
+            p.Stages.Add(st);
+            return p;
+        }
+
+        // ── Evaluator ────────────────────────────────────────────────
+        private static int ExecStmt(Stmt s, OS os)
+        {
+            if (s == null) return 0;
+            if (s is SeqStmt)
+            {
+                var items = ((SeqStmt)s).Items;
+                int prev = 0;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var it = items[i];
+                    bool run = it.Op == ";" || (it.Op == "&&" && prev == 0) || (it.Op == "||" && prev != 0);
+                    if (run) prev = ExecStmt(it, os);
+                }
+                return prev;
+            }
+            if (s is PipelineStmt)
+            {
+                return RunPipe(((PipelineStmt)s).Stages, os);
+            }
+            if (s is IfStmt)
+            {
+                var f = (IfStmt)s;
+                int c = ExecStmt(f.Cond, os);
+                if (c == 0) return f.Then != null ? ExecStmt(f.Then, os) : 0;
+                return f.Else != null ? ExecStmt(f.Else, os) : 0;
+            }
+            if (s is ForStmt)
+            {
+                var f = (ForStmt)s;
+                var words = f.Words;
+                if (words == null || words.Count == 0)
+                {
+                    var pos = GetPositional(os);
+                    words = pos != null ? new List<string>(pos) : new List<string>();
+                }
+                int last = 0;
+                foreach (var w in words)
+                {
+                    SetSessionEnv(os, f.Var, w);
+                    last = ExecStmt(f.Body, os);
+                }
+                return last;
+            }
+            if (s is WhileStmt)
+            {
+                var w = (WhileStmt)s;
+                int last = 0;
+                int guard = 0;
+                while (guard++ < 200000)
+                {
+                    int c = ExecStmt(w.Cond, os);
+                    if (c != 0) break;
+                    last = ExecStmt(w.Body, os);
+                }
+                return last;
+            }
+            return 0;
+        }
+
+        // ── Pipeline execution ───────────────────────────────────────
         private static int RunPipe(List<Stage> stages, OS os)
         {
             string input = "";
@@ -324,6 +589,7 @@ namespace Coreutils
                 var so = new StringWriter(); so.NewLine = "\n";
                 var se = new StringWriter(); se.NewLine = "\n";
                 var argv = st.Args.ToArray();
+                ApplyAliases(os, ref argv);
                 SetDisplay(os, argv);
                 Func<Ctx, string[], int> fn;
                 if (Commands.Map.TryGetValue(argv[0], out fn))
@@ -357,6 +623,25 @@ namespace Coreutils
             return code;
         }
 
+        private static void ApplyAliases(OS os, ref string[] argv)
+        {
+            if (argv.Length == 0) return;
+            var map = GetAliases(os);
+            if (map == null) return;
+            int guard = 0;
+            while (guard++ < 16)
+            {
+                string expansion;
+                if (!map.TryGetValue(argv[0], out expansion)) break;
+                var words = expansion.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (words.Length == 0) break;
+                var newArgs = new string[words.Length + argv.Length - 1];
+                Array.Copy(words, newArgs, words.Length);
+                Array.Copy(argv, 1, newArgs, words.Length, argv.Length - 1);
+                argv = newArgs;
+            }
+        }
+
         internal static int Delegate(OS os, string[] argv, TextWriter so, TextWriter se)
         {
             int code = 0;
@@ -366,17 +651,9 @@ namespace Coreutils
             try
             {
                 ProgramRunner.ExecuteProgram(os, argv);
-                // `analyze` uses delayer.PostAnimation (async). When inside a
-                // substitution (Sink != null) we drain the delayer so the
-                // animated output is captured synchronously.
                 if (argv.Length > 0 && argv[0].Equals("analyze", StringComparison.OrdinalIgnoreCase) && Sink != null)
                 {
-                    try
-                    {
-                        // RunAllDelayedActions sets Time=MaxValue and flushes
-                        // all pending animations immediately.
-                        os.delayer.RunAllDelayedActions();
-                    }
+                    try { os.delayer.RunAllDelayedActions(); }
                     catch { }
                 }
             }
@@ -414,9 +691,6 @@ namespace Coreutils
             }
         }
 
-        // Only commands the game's DisplayModule understands may touch the display.
-        // For everything else we leave os.display completely unchanged (like ProgramRunner
-        // does for its non-display commands) instead of blanking or flashing "File Not Found".
         private static readonly HashSet<string> DisplayCmds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "ls", "dir", "cd", "cat", "more", "less", "probe", "nmap",
