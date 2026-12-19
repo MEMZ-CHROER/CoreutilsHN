@@ -143,9 +143,10 @@ namespace Coreutils
                 {
                     p++;
                     object r = ParseMul(s, ref p);
-                    l = l is string ? Str(l) + Str(r) : Num(l) + Num(r);
+                    // awk 语义：+ 永远是数值加法（字段自动转数字）
+                    l = Num(l) + Num(r);
                 }
-                else if (p < s.Length && s[p] == '-' && p > 0 && char.IsWhiteSpace(s[p - 1]))
+                else if (p < s.Length && s[p] == '-')
                 {
                     p++;
                     object r = ParseMul(s, ref p);

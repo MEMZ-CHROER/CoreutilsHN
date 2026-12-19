@@ -130,15 +130,8 @@ namespace Coreutils
                 else if (a[i] == "-k" || a[i] == "--kibibytes") k = true;
                 else if (a[i] == "-h" || a[i] == "--human-readable") h = true;
             }
-            int div = m ? 1 : 1;
-            string lbl = m ? "MiB" : "KiB";
-            if (k) { div = 1; lbl = "KiB"; }
-            if (h) { div = 1; lbl = "K"; }
-            int show = 1;
-            string suffix = "KiB";
-            if (m) { show = total / 1024; suffix = "MiB"; }
-            c.Out.WriteLine("              " + suffix + "     used      free");
-            c.Out.WriteLine("Mem:     " + (total / show * 1024).ToString() + " " + ((total / show * 1024) - avail).ToString() + " " + avail);
+            c.Out.WriteLine("              total     used      free");
+            c.Out.WriteLine(string.Format("Mem:  {0,10} {1,9} {2,10}", total, used, avail));
             return 0;
         }
 

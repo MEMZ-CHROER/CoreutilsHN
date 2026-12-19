@@ -169,9 +169,10 @@ namespace Coreutils
         private static string Translate(string input, char[] from, char[] to)
         {
             var map = new Dictionary<char, char>();
+            // GNU tr：SET2 短于 SET1 时，SET1 超出的部分映射到 SET2 最后一个字符
             for (int i = 0; i < from.Length; i++)
             {
-                char toCh = i < to.Length ? to[i] : '\0';
+                char toCh = to.Length > 0 ? to[Math.Min(i, to.Length - 1)] : '\0';
                 map[from[i]] = toCh;
             }
             var sb = new StringBuilder(input.Length);
@@ -530,7 +531,9 @@ namespace Coreutils
                 if (x.StartsWith("-l") && x.Length > 2) { int n; if (int.TryParse(x.Substring(2), out n)) { lines = n; } continue; }
                 if (x == "-d") continue;
                 if (x.StartsWith("-") && x.Length > 1) continue;
-                if (files.Count == 0) { prefix = x; }
+                // GNU split: split [INPUT [PREFIX]] — 第一个参数是输入文件，第二个是前缀
+                if (files.Count == 0) { files.Add(x); }
+                else if (prefix == "x") { prefix = x; }
                 else files.Add(x);
             }
             if (lines <= 0) lines = 1;

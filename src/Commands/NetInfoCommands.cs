@@ -56,12 +56,17 @@ namespace Coreutils
             // 沿 links 从 thisComputer 找到目标
             var nodes = os.netMap.nodes;
             int startIdx = nodes.IndexOf(os.thisComputer);
+            int targetIdx = nodes.IndexOf(comp);
+            if (startIdx < 0 || targetIdx < 0)
+            {
+                c.Err.WriteLine("traceroute: " + target + ": no route to host");
+                return 1;
+            }
             var visited = new List<int>();
             var queue = new Queue<int>();
             var parent = new Dictionary<int, int>();
             queue.Enqueue(startIdx);
             visited.Add(startIdx);
-            int targetIdx = nodes.IndexOf(comp);
             int found = -1;
             while (queue.Count > 0)
             {
@@ -70,6 +75,7 @@ namespace Coreutils
                 for (int i = 0; i < nodes[cur].links.Count; i++)
                 {
                     int n = nodes[cur].links[i];
+                    if (n < 0 || n >= nodes.Count) continue;
                     if (!visited.Contains(n))
                     {
                         parent[n] = cur;
@@ -181,7 +187,9 @@ namespace Coreutils
             c.Out.WriteLine("0.0.0.0         " + comp.ip + "   U      eth0");
             for (int i = 0; i < comp.links.Count; i++)
             {
-                var node = os.netMap.nodes[comp.links[i]];
+                int li = comp.links[i];
+                if (li < 0 || li >= os.netMap.nodes.Count) continue;
+                var node = os.netMap.nodes[li];
                 c.Out.WriteLine(node.ip + "         " + comp.ip + "  U      eth0");
             }
             return 0;

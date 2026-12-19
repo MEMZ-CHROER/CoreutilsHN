@@ -160,8 +160,8 @@ namespace Coreutils
             if (double.TryParse(tok, out d)) return d;
             if (tok.Length > 0)
             {
-                // 变量值从 SessionEnv
-                var se = Shell.GetSessionEnv(null);
+                // 变量值从当前 OS 的 SessionEnv（bc 无 OS 上下文，取最近活跃会话）
+                var se = Shell.GetSessionEnv(OS.currentInstance);
                 string sv;
                 if (se != null && se.TryGetValue(tok, out sv))
                 {
@@ -286,19 +286,12 @@ namespace Coreutils
                 c.Err.WriteLine("Usage: watch [-n SECONDS] COMMAND...");
                 return 1;
             }
-            int code = 0;
-            int ticks = 0;
-            int guard = 0;
-            while (guard++ < 100)
-            {
-                c.Out.WriteLine("--- " + (++ticks) + " " + FormatNow(c.Os) + " ---");
-                code = Shell.ExecArgv(c.Os, cmdArgs.ToArray(), c.Out, c.Err);
-                if (code != 0) break;
-                if (ticks >= 100) break;
-                // 等待 interval 秒（模拟，不真睡）
-                c.Out.WriteLine("(waiting " + interval + "s)");
-                break;
-            }
+            // Hacknet 命令线程无法真正轮询刷新终端，故执行一次并注明刷新间隔
+            int ticks = 1;
+            c.Out.WriteLine("--- " + ticks + " " + FormatNow(c.Os) + " ---");
+            int code = Shell.ExecArgv(c.Os, cmdArgs.ToArray(), c.Out, c.Err);
+            if (code == 0)
+                c.Out.WriteLine("(every " + interval + "s — single pass in Hacknet)");
             return code;
         }
 
@@ -477,8 +470,12 @@ namespace Coreutils
             string tmpl = "tmp.XXXXXX";
             for (int i = 0; i < a.Length; i++)
             {
-                if (a[i] == "-u") tmpl = a[++i];
-                else if (a[i][0] != '-') tmpl = a[i];
+                if (a[i] == "-u")
+                {
+                    if (i + 1 < a.Length) tmpl = a[++i];
+                    continue;
+                }
+                if (a[i].Length > 0 && a[i][0] != '-') tmpl = a[i];
             }
             string rnd = "abcdef" + "XYZ" + "0123456789";
             var sb = new StringBuilder();
@@ -493,7 +490,7 @@ namespace Coreutils
             string file = null;
             for (int i = 0; i < a.Length; i++)
             {
-                if (a[i][0] != '-') file = a[i];
+                if (a[i].Length > 0 && a[i][0] != '-') file = a[i];
             }
             if (file == null)
             {

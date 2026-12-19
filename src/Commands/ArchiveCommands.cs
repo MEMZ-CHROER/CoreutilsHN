@@ -414,7 +414,9 @@ namespace Coreutils
             try
             {
                 var bytes = Convert.FromBase64String(b64);
-                return Encoding.UTF8.GetString(bytes, 0, Math.Min(len, bytes.Length));
+                string full = Encoding.UTF8.GetString(bytes);
+                // len 是原始字符数；非 ASCII 时 UTF-8 字节数 > 字符数，直接取完整解码串
+                return full.Length > len ? full.Substring(0, len) : full;
             }
             catch
             {

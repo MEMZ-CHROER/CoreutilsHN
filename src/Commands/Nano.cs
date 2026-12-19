@@ -399,7 +399,7 @@ namespace Coreutils
                 this.Lines.Insert(this.CursorLine + i, parts[i]);
             this.CursorLine += parts.Length - 1;
             this.Lines[this.CursorLine] += tail;
-            this.CursorCol = parts[parts.Length - 1].Length;
+            this.CursorCol = head.Length + parts[parts.Length - 1].Length;
             this.Changed = true;
             this.EnsureVisible();
         }
@@ -429,10 +429,13 @@ namespace Coreutils
         private void SaveFile()
         {
             var osRef = this.os;
-            Folder dirRef = Fs.ResolveDir(osRef, "");
-            if (dirRef == null) return;
             if (string.IsNullOrEmpty(this.FilePath))
                 this.FilePath = "untitled";
+            if (!Fs.CanWrite(osRef))
+            {
+                ShowStatus("[ Permission denied ]", true);
+                return;
+            }
             var sb = new StringBuilder();
             for (int i = 0; i < this.Lines.Count; i++)
             {
@@ -440,13 +443,20 @@ namespace Coreutils
                 if (i < this.Lines.Count - 1) sb.Append('\n');
             }
             string data = sb.ToString();
-            var fe = Fs.ResolveFile(osRef, this.FilePath, out _);
+            Folder dirRef;
+            var fe = Fs.ResolveFile(osRef, this.FilePath, out dirRef);
             if (fe != null)
             {
                 fe.data = data;
             }
             else
             {
+                // 新文件：按 FilePath 所在目录落盘（绝对/相对路径均正确），而非固定当前目录
+                if (dirRef == null)
+                {
+                    ShowStatus("[ " + Fs.DirName(this.FilePath) + ": No such directory ]", true);
+                    return;
+                }
                 dirRef.files.Add(new FileEntry(data, Fs.BaseName(this.FilePath)));
             }
             this.Changed = false;
@@ -560,7 +570,9 @@ namespace Coreutils
                     if (hiStart >= 0 && relHi + hiLen > 0)
                     {
                         int preLen = Math.Max(0, Math.Min(relHi, visible.Length));
-                        int hiLenV = Math.Max(0, Math.Min(hiLen, visible.Length - preLen));
+                        // 匹配起点在窗口左侧时，屏幕内只剩 hiLen+relHi 个字符
+                        int onScreen = hiLen + Math.Min(0, relHi);
+                        int hiLenV = Math.Max(0, Math.Min(onScreen, visible.Length - preLen));
                         string pre = visible.Substring(0, preLen);
                         if (pre.Length > 0)
                         {
