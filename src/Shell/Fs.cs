@@ -217,7 +217,15 @@ namespace Coreutils
                 if (c == '?') { p++; s++; continue; }
                 if (c == '[')
                 {
-                    int close = pat.IndexOf(']', p + 1);
+                    // fnmatch：紧跟 [ 的 ] 是普通成员（[]a] 匹配 "]" 或 "a"）
+                    int close = -1;
+                    int scan = p + 1;
+                    if (scan < pat.Length && pat[scan] == ']') scan++;
+                    while (scan < pat.Length)
+                    {
+                        if (pat[scan] == ']') { close = scan; break; }
+                        scan++;
+                    }
                     if (close < 0)
                     {
                         if (d != '[') return false;

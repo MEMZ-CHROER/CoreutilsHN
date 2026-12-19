@@ -101,8 +101,10 @@ namespace Coreutils
         private static readonly Dictionary<OS, List<string>> Positional =
             new Dictionary<OS, List<string>>();
         // alias 全局存储（跨会话/跨 OS 生效，.zshrc 定义的 alias 处处可用）
+        // ShouldHandle（游戏线程）与命令线程并发读写，所有访问走锁
         private static readonly Dictionary<string, string> Aliases =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly object AliasLock = new object();
 
         internal static Dictionary<string, string> GetSessionEnv(OS os)
         {
@@ -141,37 +143,45 @@ namespace Coreutils
 
         internal static Dictionary<string, string> GetAliases(OS os)
         {
-            return Aliases.Count > 0 ? Aliases : null;
+            lock (AliasLock)
+            {
+                return Aliases.Count > 0 ? new Dictionary<string, string>(Aliases, StringComparer.OrdinalIgnoreCase) : null;
+            }
         }
 
         internal static void SetAlias(OS os, string name, string value)
         {
-            Aliases[name] = value;
+            lock (AliasLock) { Aliases[name] = value; }
         }
 
-        // ── Command substitution $(...) ───────────────────────────────
+        // ── Command substitution $(...) ────────────────────────────
         internal static string ExpandSubstitutions(string line, OS os)
         {
             var sb = new StringBuilder();
             int i = 0;
+            bool inS = false, inD = false;
             while (i < line.Length)
             {
+                char ch = line[i];
+                // 引号状态跟踪：单引号内不展开 $()；双引号内展开但结果保持单 token
+                if (!inD && ch == '\'') { inS = !inS; sb.Append(ch); i++; continue; }
+                if (!inS && ch == '"') { inD = !inD; sb.Append(ch); i++; continue; }
                 if (line[i] == '$' && i + 1 < line.Length && line[i + 1] == '(')
                 {
                     int depth = 1, j = i + 2;
-                    bool inS = false, inD = false;
+                    bool subS = false, subD = false;
                     while (j < line.Length && depth > 0)
                     {
                         char c = line[j];
-                        if (!inS && !inD)
+                        if (!subS && !subD)
                         {
-                            if (c == '\'') inS = true;
-                            else if (c == '"') inD = true;
+                            if (c == '\'') subS = true;
+                            else if (c == '"') subD = true;
                             else if (c == '(') depth++;
                             else if (c == ')') depth--;
                         }
-                        else if (inS && c == '\'') inS = false;
-                        else if (inD && c == '"') inD = false;
+                        else if (subS && c == '\'') subS = false;
+                        else if (subD && c == '"') subD = false;
                         j++;
                     }
                     if (depth == 0)
@@ -179,10 +189,16 @@ namespace Coreutils
                         string inner = line.Substring(i + 2, j - i - 3);
                         string result = RunSubstitution(inner, os);
                         result = result.TrimEnd('\n', '\r');
-                        if (result.IndexOf(' ') >= 0 || result.IndexOf('\t') >= 0 || result.IndexOf('\n') >= 0)
-                            sb.Append('"').Append(result.Replace("\"", "\\\"")).Append('"');
+                        if (inD)
+                        {
+                            // 双引号内：结果保持单 token；转义内部双引号防截断
+                            sb.Append(result.Replace("\"", "\\\""));
+                        }
                         else
-                            sb.Append('"').Append(result.Replace("\"", "\\\"")).Append('"');
+                        {
+                            // 命令位置：多词结果作为多个 token 插入（外层 Lex 按空白分词）
+                            sb.Append(result.Replace("\"", "'"));
+                        }
                         i = j;
                         continue;
                     }
@@ -240,9 +256,44 @@ namespace Coreutils
             try { os.validCommand = true; } catch { }
             line = ExpandSubstitutions(line, os);
             var toks = Lex(line);
+            toks = ExpandVarsInTokens(toks, os);
             toks = ExpandGlobs(toks, os);
             var program = ParseProgram(toks);
             return ExecStmt(program, os);
+        }
+
+        /// <summary>
+        /// 对未加引号的 Word token 做 $VAR / $1..$9 / $@ / $* / $# 展开（单 token 内，保留分词）。
+        /// 带引号的 token（'...'/"..."）同样展开变量（与 sh 双引号语义一致）。
+        /// </summary>
+        private static List<Tok> ExpandVarsInTokens(List<Tok> toks, OS os)
+        {
+            var outList = new List<Tok>(toks.Count);
+            var tmpCtx = new Ctx(os, "", new System.IO.StringWriter(), new System.IO.StringWriter());
+            foreach (var t in toks)
+            {
+                if (t.Kind != K.Word || t.Text.IndexOf('$') < 0) { outList.Add(t); continue; }
+                // ${VAR} 形式带花括号，展开后可能含空格 → 需保持为单 token；
+                // $VAR 简单形式若值含空白 → 拆成多个 token
+                string expanded = tmpCtx.Expand(t.Text);
+                if (expanded == t.Text) { outList.Add(t); continue; }
+                if (expanded.Length == 0) continue; // 空值 token 消失（sh 语义）
+                if (expanded.IndexOf(' ') < 0 && expanded.IndexOf('	') < 0)
+                {
+                    outList.Add(new Tok { Kind = K.Word, Text = expanded, Quoted = t.Quoted });
+                }
+                else if (t.Quoted)
+                {
+                    outList.Add(new Tok { Kind = K.Word, Text = expanded, Quoted = true });
+                }
+                else
+                {
+                    var parts = expanded.Split(new[] { ' ', '	' }, StringSplitOptions.RemoveEmptyEntries);
+                    foreach (var p in parts)
+                        outList.Add(new Tok { Kind = K.Word, Text = p, Quoted = false });
+                }
+            }
+            return outList;
         }
 
         // ── Lexer ────────────────────────────────────────────────────
@@ -295,7 +346,35 @@ namespace Coreutils
                 sb.Append(c); any = true;
             }
             flush();
-            return list;
+            return MergeDoubleBracket(list);
+        }
+
+        /// <summary>
+        /// 把 [[ ... ]] 区间内的所有 token 合并为单个带引号 Word，
+        /// 使 [[ -f a && -f b ]] 里的 &&/|| 不会被当作 shell 操作符拆开。
+        /// </summary>
+        private static List<Tok> MergeDoubleBracket(List<Tok> list)
+        {
+            int open = -1;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Kind == K.Word && list[i].Text == "[[") { open = i; break; }
+            }
+            if (open < 0) return list;
+            int close = -1;
+            for (int i = open + 1; i < list.Count; i++)
+            {
+                if (list[i].Kind == K.Word && list[i].Text == "]]") { close = i; break; }
+                if (list[i].Kind != K.Word) break; // 没找到 ]] 且出现操作符 → 不合并
+            }
+            if (close < 0) return list;
+            var merged = new List<Tok>();
+            for (int i = 0; i < open; i++) merged.Add(list[i]);
+            var words = new List<string>();
+            for (int i = open + 1; i < close; i++) words.Add(list[i].Text);
+            merged.Add(new Tok { Kind = K.Word, Text = string.Join(" ", words.ToArray()), Quoted = true });
+            for (int i = close + 1; i < list.Count; i++) merged.Add(list[i]);
+            return merged;
         }
 
         // ── Glob expansion ───────────────────────────────────────────
@@ -381,7 +460,16 @@ namespace Coreutils
                 }
                 if (i >= toks.Count) break;
                 if (toks[i].Kind == K.Word && stops != null && stops.Contains(toks[i].Text)) break;
+                int before = i;
                 var st = ParseStmt(toks, ref i);
+                if (i == before)
+                {
+                    // 解析器没有消费任何 token（如孤立关键字 done/fi/then/else）：
+                    // 跳过该 token，避免 ParseSeq 无限循环
+                    i++;
+                    pendingOp = ";";
+                    continue;
+                }
                 if (st != null) { st.Op = pendingOp; seq.Add(st); }
                 pendingOp = ";";
             }
@@ -418,14 +506,14 @@ namespace Coreutils
 
         private static Stmt ParseIf(List<Tok> toks, ref int i)
         {
-            int start = i;
             i++; // 'if'
             var cond = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "then" });
             if (!TryConsumeWord(toks, ref i, "then"))
             {
-                // fallback: treat `if` as a plain command word
-                i = start;
-                return ParsePipeline(toks, ref i);
+                // 缺 then：把已解析的条件当普通 pipeline 执行（不回退，避免死循环）
+                var fb = new SeqStmt();
+                foreach (var st in cond.Items) fb.Items.Add(st);
+                return fb;
             }
             var thenB = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "else", "fi" });
             Stmt elseB = null;
@@ -463,7 +551,8 @@ namespace Coreutils
             }
             var body = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "done" });
             TryConsumeWord(toks, ref i, "done");
-            return new ForStmt { Var = var, Words = words.Count > 0 || !hasIn ? words : null, Body = body };
+            // 有 in 子句 → 词表就是 words（可为空 = 零迭代）；无 in 子句 → null = 遍历位置参数
+            return new ForStmt { Var = var, Words = hasIn ? words : null, Body = body };
         }
 
         private static Stmt ParseWhile(List<Tok> toks, ref int i)
@@ -471,7 +560,12 @@ namespace Coreutils
             i++; // 'while'
             var cond = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "do" });
             if (!TryConsumeWord(toks, ref i, "do"))
-                return new WhileStmt { Cond = cond, Body = new SeqStmt() };
+            {
+                // 缺 do：把条件 pipeline 当普通命令执行一次，不进入循环
+                var fb = new SeqStmt();
+                foreach (var st in cond.Items) fb.Items.Add(st);
+                return fb;
+            }
             var body = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "done" });
             TryConsumeWord(toks, ref i, "done");
             return new WhileStmt { Cond = cond, Body = body };
@@ -546,7 +640,9 @@ namespace Coreutils
             {
                 var f = (ForStmt)s;
                 var words = f.Words;
-                if (words == null || words.Count == 0)
+                // Words == null 表示 `for x` 无 in 子句（遍历位置参数，sh 语义）；
+                // Words 是空表表示 `for x in;` → 零次迭代
+                if (words == null)
                 {
                     var pos = GetPositional(os);
                     words = pos != null ? new List<string>(pos) : new List<string>();
@@ -621,7 +717,13 @@ namespace Coreutils
                     if (st.Redirect) code = WriteRedirect(os, st, outText);
                     else Emit(os, outText);
                 }
-                else input = outText;
+                else
+                {
+                    // 非末段带重定向：写入文件但输出仍继续流入下一段（GNU 管道实际会截断，
+                    // 这里选择"写文件 + 继续传"更实用；不静默丢弃）
+                    if (st.Redirect) WriteRedirect(os, st, outText);
+                    input = outText;
+                }
             }
             return code;
         }
@@ -631,13 +733,23 @@ namespace Coreutils
             if (argv.Length == 0) return;
             var map = GetAliases(os);
             if (map == null) return;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int guard = 0;
             while (guard++ < 16)
             {
+                if (argv.Length == 0) return;
+                if (!seen.Add(argv[0])) return; // 自引用/循环 alias（alias l=l）→ 停止展开
                 string expansion;
                 if (!map.TryGetValue(argv[0], out expansion)) break;
                 var words = expansion.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                if (words.Length == 0) break;
+                if (words.Length == 0)
+                {
+                    // alias e=（空值）→ 移除命令名，剩余参数保留
+                    var rest = new string[argv.Length - 1];
+                    Array.Copy(argv, 1, rest, 0, rest.Length);
+                    argv = rest;
+                    break;
+                }
                 var newArgs = new string[words.Length + argv.Length - 1];
                 Array.Copy(words, newArgs, words.Length);
                 Array.Copy(argv, 1, newArgs, words.Length, argv.Length - 1);
@@ -736,6 +848,11 @@ namespace Coreutils
 
         private static int WriteRedirect(OS os, Stage st, string data)
         {
+            if (string.IsNullOrEmpty(st.Target))
+            {
+                os.write("syntax error near unexpected token `newline'");
+                return 2;
+            }
             var dir = Fs.ResolveDir(os, st.Target);
             if (dir == null) { os.write("cannot create " + st.Target + ": No such file or directory"); return 1; }
             string name = Fs.BaseName(st.Target);

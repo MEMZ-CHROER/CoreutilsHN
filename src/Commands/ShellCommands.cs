@@ -305,8 +305,8 @@ namespace Coreutils
             var s = ShellSessions.Current(c.Os);
             if (s == null)
             {
-                c.Err.WriteLine("exit: not in a shell session");
-                return 1;
+                // 无 shell 会话：回落游戏原版 exit 命令（剧情脚本/演示模式依赖它）
+                return Shell.Delegate(c.Os, new[] { "exit" }, c.Out, c.Err);
             }
             ShellSessions.Close(s);
             var os = c.Os;
