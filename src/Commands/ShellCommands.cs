@@ -209,9 +209,31 @@ namespace Coreutils
             {
                 string host = (os.connectedComp ?? os.thisComputer).idName ??
                               (os.connectedComp ?? os.thisComputer).ip ?? "host";
-                os.terminal.prompt = string.Format("%s@%s %s> ", user, host, user);
+                // zsh 风格提示符：支持 .zshrc 里 export PS1 自定义（含 %n %m %1~ 占位符）
+                string ps1 = null;
+                var env = Shell.GetSessionEnv(os);
+                if (env != null) env.TryGetValue("PS1", out ps1);
+                os.terminal.prompt = BuildZshPrompt(ps1, user, host);
             }
             return 0;
+        }
+
+        internal static string BuildZshPrompt(string ps1, string user, string host)
+        {
+            if (string.IsNullOrEmpty(ps1))
+                return user + "@" + host + " " + user + "> ";
+            // 展开 zsh 常用占位符
+            string p = ps1
+                .Replace("%n", user)
+                .Replace("%m", host)
+                .Replace("%M", host)
+                .Replace("%1~", "%d")
+                .Replace("%~", "%d");
+            var os = OS.currentInstance;
+            string cwd = "/";
+            try { if (os != null) cwd = Fs.DisplayPath(os); } catch { }
+            p = p.Replace("%d", cwd);
+            return p + (p.EndsWith(" ") ? "> " : " ");
         }
 
         private static bool LoadRcFile(Ctx c, string path)
