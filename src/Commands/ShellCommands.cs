@@ -201,8 +201,9 @@ namespace Coreutils
             var os = c.Os;
             if (os == null) return 0;
             string user = (os.connectedComp ?? os.thisComputer).currentUser.name ?? "admin";
-            string rcPath = "/home/" + user + "/.zshrc";
-            LoadRcFile(c, rcPath);
+            // 依次尝试 /home/.zshrc 与 /home/<user>/.zshrc
+            if (!LoadRcFile(c, "/home/.zshrc"))
+                LoadRcFile(c, "/home/" + user + "/.zshrc");
             var sess = ShellSessions.Current(os);
             if (sess != null && os.terminal != null)
             {
@@ -213,14 +214,14 @@ namespace Coreutils
             return 0;
         }
 
-        private static void LoadRcFile(Ctx c, string path)
+        private static bool LoadRcFile(Ctx c, string path)
         {
             try
             {
                 var os = c.Os;
                 Folder dir;
                 var fe = Fs.ResolveFile(os, path, out dir);
-                if (fe == null) return;
+                if (fe == null) return false;
                 foreach (var line in Fs.SplitLines(fe.data))
                 {
                     string tl = line.Trim();
@@ -228,8 +229,9 @@ namespace Coreutils
                     if (IsAssignment(tl)) tl = "export " + tl;
                     Shell.Run(tl, os);
                 }
+                return true;
             }
-            catch { }
+            catch { return false; }
         }
 
         private static bool IsAssignment(string s)

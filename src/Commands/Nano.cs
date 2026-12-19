@@ -27,6 +27,7 @@ namespace Coreutils
         internal bool FindOpen = false;
         internal bool FindActive = false;
         internal int FindResultLine = -1;
+        internal int ScrollLeft = 0;
         internal bool Changed = false;
         internal bool ExitRequest = false;
 
@@ -47,6 +48,10 @@ namespace Coreutils
         private static readonly Color NanoHelpBold = new Color(255, 255, 255);
         private static readonly Color NanoCursor = new Color(255, 255, 255);
         private static readonly Color NanoSel = new Color(60, 90, 160);
+        private static readonly Color NanoTitleBar = new Color(60, 90, 130);
+        private static readonly Color NanoTitleText = new Color(235, 240, 245);
+        private static readonly Color NanoHiBg = new Color(70, 110, 60);
+        private static readonly Color NanoHiFg = new Color(240, 250, 240);
         private static readonly Color NanoStatusOk = new Color(140, 220, 140);
         private static readonly Color NanoStatusErr = new Color(230, 110, 110);
         private static readonly Color NanoUnfocused = new Color(110, 120, 135);
@@ -453,7 +458,7 @@ namespace Coreutils
             base.Completed();
         }
 
-        // ── 绘制 ────────────────────────────────────────────────────
+        // ── 绘制 ────────────────────────────
         public void RenderMainDisplay(Rectangle dest, SpriteBatch sb)
         {
             if (!this.DisplayOverrideIsActive)
@@ -473,142 +478,173 @@ namespace Coreutils
             if (!focused && GuiData.mouseWasPressed() && dest.Contains(mp))
                 FocusManager.Set(this.os, this);
 
-            int lh = this.LineHeight;
+            var font = GuiData.tinyfont ?? GuiData.detailfont;
+            int lh = (int)font.MeasureString("Mg").Y + 1;
+
+            // 布局：标题栏(1行) + 编辑区 + 帮助栏(2行)
+            int titleH = lh;
             int footerH = lh * 2;
-            int bodyTop = dest.Y + 2;
-            int bodyBottom = dest.Y + dest.Height - footerH - 2;
-            int bodyH = bodyBottom - bodyTop;
+            int bodyTop = dest.Y + titleH;
+            int bodyBottom = dest.Y + dest.Height - footerH;
+            int bodyH = Math.Max(lh, bodyBottom - bodyTop);
             int rowsVisible = Math.Max(1, bodyH / lh);
             this.RowsVisible = rowsVisible;
             this._lastBodyRect = new Rectangle(dest.X, bodyTop, dest.Width, bodyH);
 
-            var font = GuiData.tinyfont ?? GuiData.detailfont;
-
-            // background
             sb.Draw(Utils.white, dest, NanoBg);
-            var body = new Rectangle(dest.X, bodyTop, dest.Width, bodyH);
-            sb.Draw(Utils.white, body, new Color(12, 12, 16));
 
-            // body: lines with line numbers
+            // 标题栏（GNU nano：反白居中）
+            string name = this.FilePath;
+            if (string.IsNullOrEmpty(name)) name = "New Buffer";
+            if (this.Changed) name += " *";
+            string title = "GNU nano 1.0" + (this.Marking ? "   [ Mark ]" : "");
+            var titleRect = new Rectangle(dest.X, dest.Y, dest.Width, titleH);
+            sb.Draw(Utils.white, titleRect, NanoTitleBar);
+            Vector2 ts = font.MeasureString(title);
+            sb.DrawString(font, title, new Vector2(dest.X + (dest.Width - ts.X) / 2f, dest.Y + 1), NanoTitleText);
+            if (!focused)
+                sb.DrawString(font, "[click]", new Vector2(dest.X + 4, dest.Y + 1), NanoUnfocused);
+
+            // 编辑区
+            var body = new Rectangle(dest.X, bodyTop, dest.Width, bodyH);
+            sb.Draw(Utils.white, body, new Color(10, 10, 14));
             this.EnsureVisible();
+
+            int textLeft = dest.X + 6;
+
             for (int i = 0; i < rowsVisible; i++)
             {
                 int li = this.TopLine + i;
                 if (li >= this.Lines.Count) break;
                 int rowY = bodyTop + i * lh;
-                var line = this.Lines[li];
-                var lineRect = new Rectangle(dest.X, rowY, dest.Width, lh);
+                string line = this.Lines[li];
 
-                bool isCursorLine = (li == this.CursorLine);
-                bool inSelection = this.Marking &&
+                // 当前行淡高亮
+                if (li == this.CursorLine)
+                    sb.Draw(Utils.white, new Rectangle(dest.X, rowY, dest.Width, lh), new Color(28, 30, 40));
+
+                // 标记选择
+                if (this.Marking &&
                     ((li >= this.MarkLine && li <= this.CursorLine) ||
-                     (li >= this.CursorLine && li <= this.MarkLine));
-                if (inSelection)
+                     (li >= this.CursorLine && li <= this.MarkLine)))
+                    sb.Draw(Utils.white, new Rectangle(dest.X, rowY, dest.Width, lh), NanoSel);
+
+                if (line.Length == 0) continue;
+
+                // 横向滚动
+                if (li == this.CursorLine)
                 {
-                    sb.Draw(Utils.white, lineRect, NanoSel);
+                    float curX = MeasureWidth(font, line, 0, this.CursorCol);
+                    float viewW = dest.Width - (textLeft - dest.X) - 8;
+                    while (curX - MeasureWidth(font, line, 0, this.ScrollLeft) > viewW && this.ScrollLeft < this.CursorCol)
+                        this.ScrollLeft++;
+                    while (this.ScrollLeft > 0 && this.CursorCol < this.ScrollLeft)
+                        this.ScrollLeft--;
+                }
+                int lineStart = this.ScrollLeft;
+                string visible = line.Length > lineStart ? line.Substring(lineStart) : "";
+
+                // 查找高亮
+                int hiStart = -1, hiLen = 0;
+                if (this.FindActive && li == this.FindResultLine && !string.IsNullOrEmpty(this.FindStr))
+                {
+                    int pos = line.IndexOf(this.FindStr, StringComparison.OrdinalIgnoreCase);
+                    if (pos >= 0) { hiStart = pos; hiLen = this.FindStr.Length; }
                 }
 
-                // line number
-                string num = (li + 1).ToString().PadLeft(4, ' ');
-                sb.DrawString(font, num, new Vector2(dest.X + 2, rowY + 1), NanoHelp);
-
-                // find highlight
-                int findHiStart = -1, findHiEnd = -1;
-                if (this.FindActive && li == this.FindResultLine)
+                float drawX = textLeft;
+                bool drewAll = false;
+                if (visible.Length > 0)
                 {
-                    findHiStart = line.IndexOf(this.FindStr, StringComparison.OrdinalIgnoreCase);
-                    if (findHiStart >= 0) findHiEnd = findHiStart + this.FindStr.Length;
-                }
-
-                var text = line;
-                if (text.Length > 0)
-                {
-                    int x = dest.X + 24;
-                    for (int cIdx = 0; cIdx < text.Length; cIdx++)
+                    int relHi = hiStart - lineStart;
+                    if (hiStart >= 0 && relHi + hiLen > 0)
                     {
-                        char ch = text[cIdx];
-                        string cs = ch == '\t' ? "    " : ch.ToString();
-                        Color col = ch == '\t' ? NanoHelp : NanoFg;
-                        if (!focused) col = NanoUnfocused;
-                        if (findHiStart >= 0 && cIdx >= findHiStart && cIdx < findHiEnd)
+                        int preLen = Math.Max(0, Math.Min(relHi, visible.Length));
+                        int hiLenV = Math.Max(0, Math.Min(hiLen, visible.Length - preLen));
+                        string pre = visible.Substring(0, preLen);
+                        if (pre.Length > 0)
                         {
-                            sb.Draw(Utils.white, new Rectangle(x, rowY + 1, (int)font.MeasureString(cs).X + 1, lh - 2),
-                                new Color(80, 120, 60));
+                            sb.DrawString(font, pre, new Vector2(drawX, rowY), focused ? NanoFg : NanoUnfocused);
+                            drawX += MeasureWidth(font, line, lineStart, lineStart + preLen);
                         }
-                        sb.DrawString(font, cs, new Vector2(x, rowY + 1), col);
-                        x += (int)font.MeasureString(cs).X + 1;
-                        if (x > dest.Right - 30) break;
+                        string hi = visible.Substring(preLen, hiLenV);
+                        if (hi.Length > 0)
+                        {
+                            Vector2 hsz = font.MeasureString(hi);
+                            sb.Draw(Utils.white, new Rectangle((int)drawX, rowY, (int)hsz.X + 1, lh), NanoHiBg);
+                            sb.DrawString(font, hi, new Vector2(drawX, rowY), NanoHiFg);
+                            drawX += hsz.X + 1;
+                        }
+                        int tailStart = Math.Min(preLen + hiLenV, visible.Length);
+                        string tail = visible.Substring(tailStart);
+                        if (tail.Length > 0)
+                            sb.DrawString(font, tail, new Vector2(drawX, rowY), focused ? NanoFg : NanoUnfocused);
+                        drewAll = true;
                     }
+                    if (!drewAll)
+                        sb.DrawString(font, visible, new Vector2(drawX, rowY), focused ? NanoFg : NanoUnfocused);
                 }
 
-                // cursor block（仅聚焦时显示）
-                if (isCursorLine && focused)
+                // 光标（下划线式，仅聚焦时）
+                if (li == this.CursorLine && focused)
                 {
-                    int curX = dest.X + 24;
-                    for (int cIdx = 0; cIdx < this.CursorCol && cIdx < line.Length; cIdx++)
-                    {
-                        string cs = line[cIdx] == '\t' ? "    " : line[cIdx].ToString();
-                        curX += (int)font.MeasureString(cs).X + 1;
-                    }
-                    if ((int)(this.os.timer * 2f) % 2 == 0)
-                        sb.Draw(Utils.white, new Rectangle(curX - 1, rowY + 1, 7, lh - 2), NanoCursor);
+                    float cw = MeasureWidth(font, line, lineStart, this.CursorCol);
+                    bool blink = (int)(this.os.timer * 2.5f) % 2 == 0;
+                    if (blink)
+                        sb.Draw(Utils.white, new Rectangle((int)(textLeft + cw), rowY + lh - 2,
+                            Math.Max(2, (int)font.MeasureString("M").X - 2), 2), NanoCursor);
                 }
             }
 
-            // find prompt
-            if (this.FindOpen)
+            // 帮助栏
+            var f1 = new Rectangle(dest.X, dest.Y + dest.Height - footerH, dest.Width, lh);
+            var f2 = new Rectangle(dest.X, dest.Y + dest.Height - lh, dest.Width, lh);
+            sb.Draw(Utils.white, f1, new Color(6, 6, 8));
+            sb.Draw(Utils.white, f2, new Color(6, 6, 8));
+            DrawKeyLine(sb, font, "^G Help  ^O WriteOut  ^W Whereis  ^K Cut   ^C Copy", f1, lh);
+            DrawKeyLine(sb, font, "^X Exit  ^J Justify   ^A Mark      ^U Paste ^V Next", f2, lh);
+
+            // 文件名：右下角
+            Vector2 nameSize = font.MeasureString(name);
+            sb.Draw(Utils.white, new Rectangle(
+                dest.Right - (int)nameSize.X - 8, f2.Y, (int)nameSize.X + 6, lh), new Color(20, 40, 20));
+            sb.DrawString(font, name,
+                new Vector2(dest.Right - nameSize.X - 5, f2.Y + 1),
+                this.Changed ? NanoStatusOk : NanoHelp);
+
+            // 状态/查找行：编辑区底部
+            if (this.StatusTimer > 0f && !string.IsNullOrEmpty(this.StatusMsg))
+            {
+                var stRect = new Rectangle(dest.X, bodyBottom - lh, dest.Width, lh);
+                sb.Draw(Utils.white, stRect, Color.Black * 0.7f);
+                sb.DrawString(font, this.StatusMsg, new Vector2(stRect.X + 4, stRect.Y + 1),
+                    this.StatusMsg.Contains("not found") || this.StatusMsg.Contains("empty") ? NanoStatusErr : NanoStatusOk);
+            }
+            else if (this.FindOpen)
             {
                 var promptRect = new Rectangle(dest.X, bodyBottom - lh, dest.Width, lh);
                 sb.Draw(Utils.white, promptRect, Color.Black * 0.85f);
                 sb.DrawString(font, "Search: " + this.FindStr + "_", new Vector2(promptRect.X + 4, promptRect.Y + 1), NanoFg);
             }
 
-            // 底部帮助栏（GNU nano 样式，两行）
-            string helpLine1 = "^G Help  ^W Whereis  ^K Cut   ^C Copy  ^Y Prev";
-            string helpLine2 = "^X Exit  ^O WriteOut ^U Paste ^A Mark  ^V Next";
-            var f1 = new Rectangle(dest.X, dest.Y + dest.Height - footerH, dest.Width, lh);
-            var f2 = new Rectangle(dest.X, dest.Y + dest.Height - lh, dest.Width, lh);
-            sb.Draw(Utils.white, f1, Color.Black);
-            sb.Draw(Utils.white, f2, Color.Black);
-            DrawKeyLine(sb, font, helpLine1, f1, lh);
-            DrawKeyLine(sb, font, helpLine2, f2, lh);
-
-            // ── 文件名：右下角 ──
-            string name = this.FilePath;
-            if (string.IsNullOrEmpty(name)) name = "New Buffer";
-            if (this.Changed) name += " *";
-            Vector2 nameSize = font.MeasureString(name);
-            sb.Draw(Utils.white, new Rectangle(
-                dest.Right - (int)nameSize.X - 8, dest.Bottom - lh, (int)nameSize.X + 6, lh), Color.Black * 0.7f);
-            sb.DrawString(font, name,
-                new Vector2(dest.Right - nameSize.X - 5, dest.Bottom - lh + 1),
-                this.Changed ? NanoTitle : NanoHelp);
-
-            // ── 状态消息：左下角（帮助栏上方） ──
-            if (this.StatusTimer > 0f && !string.IsNullOrEmpty(this.StatusMsg))
-            {
-                var stRect = new Rectangle(dest.X, f1.Y - lh, dest.Width, lh);
-                sb.Draw(Utils.white, stRect, Color.Black * 0.6f);
-                sb.DrawString(font, this.StatusMsg, new Vector2(stRect.X + 4, stRect.Y + 1),
-                    this.StatusMsg.Contains("not found") || this.StatusMsg.Contains("empty") ? NanoStatusErr : NanoStatusOk);
-            }
-
-            // 未聚焦提示
-            if (!focused)
-            {
-                string hint = "[ click to edit ]";
-                Vector2 hs = font.MeasureString(hint);
-                sb.DrawString(font, hint, new Vector2(dest.X + 6, dest.Y + 2), NanoUnfocused);
-            }
-
-            // close button
-            if (Button.doButton(590000002, dest.X + dest.Width - 70, dest.Y + 2, 66, 20,
-                "X  [Ctrl-X]", new Color?(new Color(150, 60, 60))))
+            // close button（标题栏右侧）
+            if (Button.doButton(590000002, dest.X + dest.Width - 30, dest.Y + 1, 26, titleH - 2,
+                "X", new Color?(new Color(120, 50, 50))))
             {
                 FocusManager.Clear(this.os, this);
                 FocusManager.Set(this.os, null);
                 this.ExitRequest = true;
             }
+        }
+
+        private static float MeasureWidth(SpriteFont font, string line, int from, int to)
+        {
+            if (to <= from || from >= line.Length) return 0;
+            int end = Math.Min(to, line.Length);
+            var sb2 = new StringBuilder();
+            for (int i = from; i < end; i++)
+                sb2.Append(line[i] == '\t' ? "    " : line[i].ToString());
+            return font.MeasureString(sb2.ToString()).X;
         }
 
         private static void DrawKeyLine(SpriteBatch sb, SpriteFont font, string text, Rectangle rect, int lh)
@@ -621,8 +657,10 @@ namespace Coreutils
                 if (text[i] == '^' && i + 1 < text.Length)
                 {
                     string key = text.Substring(i, 2);
-                    sb.DrawString(font, key, new Vector2(x, y), NanoHelpBold);
-                    x += (int)font.MeasureString(key).X + 3;
+                    Vector2 ks = font.MeasureString(key);
+                    sb.Draw(Utils.white, new Rectangle(x - 1, y, (int)ks.X + 2, lh - 2), NanoHelpBold);
+                    sb.DrawString(font, key, new Vector2(x, y), Color.Black);
+                    x += (int)ks.X + 3;
                     i += 2;
                 }
                 else

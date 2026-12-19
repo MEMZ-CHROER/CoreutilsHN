@@ -100,8 +100,9 @@ namespace Coreutils
             new Dictionary<OS, Dictionary<string, string>>();
         private static readonly Dictionary<OS, List<string>> Positional =
             new Dictionary<OS, List<string>>();
-        private static readonly Dictionary<OS, Dictionary<string, string>> Aliases =
-            new Dictionary<OS, Dictionary<string, string>>();
+        // alias 全局存储（跨会话/跨 OS 生效，.zshrc 定义的 alias 处处可用）
+        private static readonly Dictionary<string, string> Aliases =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         internal static Dictionary<string, string> GetSessionEnv(OS os)
         {
@@ -140,19 +141,12 @@ namespace Coreutils
 
         internal static Dictionary<string, string> GetAliases(OS os)
         {
-            Dictionary<string, string> d;
-            return Aliases.TryGetValue(os, out d) ? d : null;
+            return Aliases.Count > 0 ? Aliases : null;
         }
 
         internal static void SetAlias(OS os, string name, string value)
         {
-            Dictionary<string, string> d;
-            if (!Aliases.TryGetValue(os, out d))
-            {
-                d = new Dictionary<string, string>(StringComparer.Ordinal);
-                Aliases[os] = d;
-            }
-            d[name] = value;
+            Aliases[name] = value;
         }
 
         // ── Command substitution $(...) ───────────────────────────────
@@ -229,7 +223,16 @@ namespace Coreutils
             if (toks.Count == 0) return false;
             if (line.IndexOf("$(", StringComparison.Ordinal) >= 0) return true;
             foreach (var t in toks) if (t.Kind != K.Word) return true;
-            return toks[0].Kind == K.Word && Commands.Map.ContainsKey(toks[0].Text);
+            if (toks[0].Kind != K.Word) return false;
+            if (Commands.Map.ContainsKey(toks[0].Text)) return true;
+            // 首词是已定义的 alias → 也由 shell 接管
+            var aliases = GetAliases(null);
+            if (aliases != null)
+            {
+                foreach (var kv in aliases)
+                    if (string.Equals(kv.Key, toks[0].Text, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
         }
 
         internal static int Run(string line, OS os)
