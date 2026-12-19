@@ -99,7 +99,6 @@ namespace Coreutils
             if (this.ExitRequest)
             {
                 FocusManager.Clear(this.os, this);
-                FocusManager.Set(this.os, null);
                 this.isExiting = true;
                 this.Completed();
             }
@@ -108,7 +107,6 @@ namespace Coreutils
         public override void Killed()
         {
             FocusManager.Clear(this.os, this);
-            FocusManager.Set(this.os, null);
             base.Killed();
         }
 
@@ -644,7 +642,6 @@ namespace Coreutils
                 "X", new Color?(new Color(120, 50, 50))))
             {
                 FocusManager.Clear(this.os, this);
-                FocusManager.Set(this.os, null);
                 this.ExitRequest = true;
             }
         }

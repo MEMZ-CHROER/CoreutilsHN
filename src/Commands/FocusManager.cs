@@ -17,7 +17,13 @@ namespace Coreutils
         internal static void Set(OS os, ExeModule owner)
         {
             if (os == null) return;
-            if (owner == null) Focus.Remove(os);
+            if (owner == null)
+            {
+                // Set(os, null) 只由"确要归还焦点"的路径调用；
+                // 但若期间焦点已被转移到别的进程（如点击了另一个 nano），不得误清
+                // —— 该重载语义保留为强制归还，由调用方保证时机。
+                Focus.Remove(os);
+            }
             else Focus[os] = owner;
         }
 

@@ -159,6 +159,9 @@ namespace Coreutils
         internal bool Ephemeral;
         internal bool CommandFinished;
         internal bool HasNestedUnshare;
+        // 临时层宽限期：子命令可能经 delayer.Post 下一帧才真正 addExe（如 nano），
+        // 销毁判定前先等几帧，避免把还没出生的子进程丢在层外
+        internal int GraceTicks = 0;
         internal readonly List<ExeModule> ChildExes = new List<ExeModule>();
 
         internal DisplaySnapshot DispSnap;
@@ -420,6 +423,10 @@ namespace Coreutils
             {
                 if (__instance == null || exe == null) return true;
                 var os = __instance;
+                // 新的 unshare/nsenter 容器进程不走 RAM 层路由：
+                // unshare 是独立层（sibling 不属于任何已有层），nsenter 有自己的生命周期
+                if (exe is UnshareExe) return true;
+                if (exe is NsenterExe) return true;
                 var comp = os.connectedComp ?? os.thisComputer;
                 if (exe.needsProxyAccess && comp != null && comp.proxyActive)
                 {
@@ -460,8 +467,47 @@ namespace Coreutils
             }
         }
 
+        // 命令线程请求的"待移除 exe"队列：UpdatePostfix 在游戏线程（OS.Update 完成后）统一执行，
+        // 避免与游戏线程的 os.exes 索引循环竞态（OS.Update 无异常保护，并发 Remove 会崩游戏）
+        private static readonly List<KeyValuePair<OS, ExeModule>> PendingRemovals =
+            new List<KeyValuePair<OS, ExeModule>>();
+        private static readonly object PendingSync = new object();
+
+        internal static void QueueRemove(OS os, ExeModule exe)
+        {
+            if (os == null || exe == null) return;
+            lock (PendingSync) { PendingRemovals.Add(new KeyValuePair<OS, ExeModule>(os, exe)); }
+        }
+
+        private static void DrainPendingRemovals()
+        {
+            List<KeyValuePair<OS, ExeModule>> batch = null;
+            lock (PendingSync)
+            {
+                if (PendingRemovals.Count > 0)
+                {
+                    batch = new List<KeyValuePair<OS, ExeModule>>(PendingRemovals);
+                    PendingRemovals.Clear();
+                }
+            }
+            if (batch == null) return;
+            foreach (var kv in batch)
+            {
+                try
+                {
+                    var os = kv.Key;
+                    var e = kv.Value;
+                    if (os == null || os.exes == null) continue;
+                    while (os.exes.Contains(e)) os.exes.Remove(e);
+                }
+                catch { }
+            }
+        }
+
         internal static void UpdatePostfix(OS __instance)
         {
+            try { DrainPendingRemovals(); }
+            catch { }
             try { PruneAndRestoreRam(__instance); }
             catch { }
             try { CheckEphemeral(__instance); }
@@ -516,7 +562,7 @@ namespace Coreutils
                 {
                     var ns = done[i];
                     try { if (ns.Active) ns.Killed(); } catch { }
-                    try { while (os.exes.Contains(ns)) os.exes.Remove(ns); } catch { }
+                    QueueRemove(os, ns);
                     RemoveOwnerFor(ns);
                 }
             }
@@ -541,12 +587,12 @@ namespace Coreutils
                     {
                         var cns = (NsenterExe)e;
                         try { if (cns.Active) cns.Killed(); } catch { }
-                        try { while (os.exes.Contains(cns)) os.exes.Remove(cns); } catch { }
+                        QueueRemove(os, cns);
                         RemoveOwnerFor(cns);
                         continue;
                     }
                     try { e.Killed(); } catch { }
-                    try { while (os.exes.Contains(e)) os.exes.Remove(e); } catch { }
+                    QueueRemove(os, e);
                     RemoveOwnerFor(e);
                 }
             }
@@ -583,7 +629,7 @@ namespace Coreutils
             {
                 var ns = list[i];
                 try { if (ns.Active) ns.Killed(); } catch { }
-                try { while (os.exes.Contains(ns)) os.exes.Remove(ns); } catch { }
+                QueueRemove(os, ns);
                 RemoveOwnerFor(ns);
             }
         }
@@ -614,9 +660,7 @@ namespace Coreutils
             {
                 var os = u.HostOs;
                 if (os != null && os.exes != null)
-                {
-                    while (os.exes.Contains(u)) os.exes.Remove(u);
-                }
+                    QueueRemove(os, u);
                 RemoveOwnerFor(u);
             }
             catch { }
@@ -632,6 +676,8 @@ namespace Coreutils
                 if (u == null || !u.Active) continue;
                 if (!u.Ephemeral || !u.CommandFinished || u.HasNestedUnshare) continue;
                 if (HasPending(u)) continue;
+                // 宽限 3 帧：等 delayer.Post 的延迟子进程出生
+                if (u.GraceTicks < 3) { u.GraceTicks++; continue; }
                 if (done == null) done = new List<UnshareExe>();
                 done.Add(u);
             }
@@ -653,11 +699,11 @@ namespace Coreutils
             {
                 try { KillNsentersFor(d); } catch { }
                 try { ShellSessions.CloseForLayer(d); } catch { }
-                if (!d.Active) { RemoveFromOs(d); continue; }
+                if (!d.Active) { if (d.HostOs != null) QueueRemove(d.HostOs, d); continue; }
                 d.Active = false;
                 RollbackLayers(d);
                 ClearNs(d);
-                RemoveFromOs(d);
+                if (d.HostOs != null) QueueRemove(d.HostOs, d);
                 RemoveOwnerFor(d);
             }
 
@@ -672,6 +718,7 @@ namespace Coreutils
             u.NsDisplay = false;
             u.NsRam = false;
             u.NsNetmap = false;
+            u.HasNestedUnshare = false;
         }
 
         private static void RemoveFromOs(UnshareExe u)
@@ -745,7 +792,7 @@ namespace Coreutils
                 {
                     try { e.Killed(); } catch { }
                 }
-                try { while (os.exes.Contains(e)) os.exes.Remove(e); } catch { }
+                QueueRemove(os, e);
                 RemoveOwnerFor(e);
             }
 
@@ -1048,9 +1095,8 @@ namespace Coreutils
                 }
 
                 exe.CommandFinished = true;
-                // 若子命令没有任何尚在运行的进程/终端会话，立刻销毁 Upperdir
-                if (!exe.HasNestedUnshare && !UnshareManager.HasPending(exe))
-                    UnshareManager.DestroyNow(exe);
+                // 不在此处立即销毁：delayer.Post 型子进程（如 nano）下一帧才 addExe，
+                // 统一交给 CheckEphemeral 宽限 3 帧后判定，防止把未出生的子进程丢在层外
             }
             return code;
         }
