@@ -2,14 +2,18 @@
 
 Hacknet 终端 coreutils 扩展 BepInEx 插件。
 
-为原版 Steam Hacknet（net472 / x86 / BepInEx 5 / 0Harmony）提供 80 条 Linux coreutils 风格命令，
-支持管道、并列操作符、重定向、变量展开、`$(...)` 命令替换（含嵌套）。
+为原版 Steam Hacknet（net472 / x86 / BepInEx 5 / 0Harmony）提供 152 条 Linux coreutils 风格命令，
+支持管道、并列操作符、重定向、变量展开、通配符 glob、控制流（if/for/while）、`$(...)` 命令替换（含嵌套）。
 
 ## 特性
 
 - **管道** `|`、**并列** `&&` / `||` / `;`、**重定向** `>` / `>>`
 - **引号** `'...'` / `"..."` 与反斜杠转义
-- **变量展开** `$VAR` / `${VAR}`
+- **变量展开** `$VAR` / `${VAR}`，位置参数 `$1..$9` / `$@` / `$*` / `$#`
+- **通配符 glob** `*` / `?` / `[abc]` / `[a-z]` / `[^abc]`（作用于目标机当前目录）
+- **控制流** `if … then … else … fi`、`for VAR in … do … done`、`while … do … done`（支持嵌套）
+- **Shell 内建** `export` `unset` `set` `shift` `source`（`.`）`eval` `alias` `[` / `[[`
+- **`sh` / `zsh` 会话**：`sh` 重新起终端（清空历史），`zsh` 启动时读取并执行 `/home/<user>/.zshrc`；`exit` 恢复上一层终端
 - **`$(...)` 命令替换**：参数位置直接执行子命令，结果作为参数传入，支持多层嵌套
   - 例：`echo $(base64 -d $(cat file.enc))`
   - `analyze` 在 `$(...)` 中自动同步刷新 delayer 动画，保证输出被完整捕获
@@ -17,15 +21,19 @@ Hacknet 终端 coreutils 扩展 BepInEx 插件。
   输出被捕获后送入管道
 - **输出静默**：管道中间段完全静默，只有最后一段显示到终端
 
-## 命令列表（80 条）
+## 命令列表（152 条）
 
 | 分类 | 命令 |
 |---|---|
-| 文本处理 (22) | `cat` `head` `tail` `nl` `tac` `rev` `wc` `cut` `paste` `sort` `uniq` `comm` `cmp` `grep` `egrep` `fgrep` `sed` `strings` `tee` `count` `od` `xxd` |
-| 编码/哈希 (14) | `base32` `base64` `md5sum` `sha1sum` `sha224sum` `sha256sum` `sha384sum` `sha512sum` `sha3sum` `cksum` `crc32` `uuencode` `uudecode` `iconv` |
-| 文件 (17) | `cd` `ls` `cp` `mv` `rm` `rmdir` `mkdir` `touch` `find` `file` `stat` `basename` `dirname` `pwd` `which` `ascii` `unicode` |
-| 系统/进程/用户 (22) | `echo` `printf` `seq` `yes` `true` `false` `test` `env` `printenv` `id` `whoami` `kill` `killall` `pkill` `pgrep` `pidof` `clear` `xargs` `unshare` `nsenter` `sh` `exit` |
-| 网络 (6) | `ping` `nc` `netcat` `wget` `ftpget` `ftpput` |
+| 文本处理 | `cat` `head` `tail` `nl` `tac` `rev` `wc` `cut` `paste` `sort` `uniq` `comm` `cmp` `grep` `egrep` `fgrep` `sed` `strings` `tee` `count` `od` `xxd` `tr` `fold` `expand` `unexpand` `fmt` |
+| 文本/对比/拆分 | `awk` `diff` `split` `shuf` `expr` `sum` `dos2unix` `unix2dos` |
+| 编码/哈希 | `base32` `base64` `md5sum` `sha1sum` `sha224sum` `sha256sum` `sha384sum` `sha512sum` `sha3sum` `cksum` `crc32` `uuencode` `uudecode` `iconv` |
+| 文件 | `cd` `ls` `cp` `mv` `rm` `rmdir` `mkdir` `touch` `find` `file` `stat` `basename` `dirname` `pwd` `which` `ascii` `unicode` `readlink` `realpath` `ln` `du` `df` `truncate` `mktemp` `shred` |
+| 归档/压缩 | `tar` `gzip` `gunzip` `zcat` `bzip2` `bunzip2` `bzcat` `xz` `unxz` `xzcat` `zip` `unzip` |
+| 系统/进程 | `echo` `printf` `seq` `yes` `true` `false` `test` `env` `printenv` `id` `whoami` `kill` `killall` `pkill` `pgrep` `pidof` `clear` `xargs` `top` `ps` `pstree` `bc` `dc` `factor` `cal` `watch` `timeout` `nohup` `sleep` `time` `sync` `nproc` `uname` `hostname` `uptime` `date` `free` |
+| Shell 会话/内建 | `sh` `zsh` `exit` `export` `unset` `set` `shift` `source` `.` `eval` `alias` `[` `[[` |
+| 网络 | `ping` `nc` `netcat` `wget` `ftpget` `ftpput` `traceroute` `tracepath` `netstat` `ss` `nslookup` `host` `ifconfig` `route` |
+| 容器 | `unshare` `nsenter` |
 
 ## 构建
 
