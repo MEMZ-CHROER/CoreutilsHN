@@ -2,7 +2,7 @@
 
 Hacknet 终端 coreutils 扩展 BepInEx 插件。
 
-为原版 Steam Hacknet（net472 / x86 / BepInEx 5 / 0Harmony）提供 152 条 Linux coreutils 风格命令，
+为原版 Steam Hacknet（net472 / x86 / BepInEx 5 / 0Harmony）提供 155 条 Linux coreutils 风格命令，
 支持管道、并列操作符、重定向、变量展开、通配符 glob、控制流（if/for/while）、`$(...)` 命令替换（含嵌套）。
 
 ## 特性
@@ -21,7 +21,7 @@ Hacknet 终端 coreutils 扩展 BepInEx 插件。
   输出被捕获后送入管道
 - **输出静默**：管道中间段完全静默，只有最后一段显示到终端
 
-## 命令列表（152 条）
+## 命令列表（155 条）
 
 | 分类 | 命令 |
 |---|---|
@@ -31,6 +31,7 @@ Hacknet 终端 coreutils 扩展 BepInEx 插件。
 | 文件 | `cd` `ls` `cp` `mv` `rm` `rmdir` `mkdir` `touch` `find` `file` `stat` `basename` `dirname` `pwd` `which` `ascii` `unicode` `readlink` `realpath` `ln` `du` `df` `truncate` `mktemp` `shred` |
 | 归档/压缩 | `tar` `gzip` `gunzip` `zcat` `bzip2` `bunzip2` `bzcat` `xz` `unxz` `xzcat` `zip` `unzip` |
 | 系统/进程 | `echo` `printf` `seq` `yes` `true` `false` `test` `env` `printenv` `id` `whoami` `kill` `killall` `pkill` `pgrep` `pidof` `clear` `xargs` `top` `ps` `pstree` `bc` `dc` `factor` `cal` `watch` `timeout` `nohup` `sleep` `time` `sync` `nproc` `uname` `hostname` `uptime` `date` `free` |
+| 编辑器 | `nano` `pico` `vi` |
 | Shell 会话/内建 | `sh` `zsh` `exit` `export` `unset` `set` `shift` `source` `.` `eval` `alias` `[` `[[` |
 | 网络 | `ping` `nc` `netcat` `wget` `ftpget` `ftpput` `traceroute` `tracepath` `netstat` `ss` `nslookup` `host` `ifconfig` `route` |
 | 容器 | `unshare` `nsenter` |
@@ -91,6 +92,7 @@ dotnet build CoreutilsHN.csproj
 - `unshare <flags> -- <command>`：在前台 Upperdir 中运行命令；例如 `unshare --ram -- Decypher file.enc` 让 Decypher 进程运行在该 RAM 层内，执行完毕立刻销毁 Upperdir；`unshare --display -- sh` 在该 Display 层内启动新终端，终端产生的所有 Display 结果都体现在 Display Upperdir 中，退出 sh 或杀掉 unshare 时 Upperdir 销毁并回滚。
 - `sh` / `exit`：`sh` 重新起一个终端（清空终端历史与命令历史，默认提示符 `> `），`exit` 退出当前终端层并恢复上一层终端状态。
 - `nsenter -t <PID> [--display|-d] [--ram|-r] [--netmap|-n] [--all|-a] [-- command...]`：进入目标 `unshare` 进程已有的命名空间层（不新建层、不改变目标生命周期）。默认进入目标拥有的全部命名空间，也可只进入指定层（目标没有该层时报错）；运行期间在 `ps` 中显示为可 kill 的 `nsenter` 临时进程（占 24 RAM），进入的进程/终端会话共享目标层状态，退出或 kill nsenter 会终止其会话/子进程但不影响目标层；无子命令时默认启动 `sh` 新终端。在目标 RAM 层内启动的进程会归属该层，目标层销毁时 nsenter 及其会话一并终止。
+- `nano` / `pico` / `vi`：GNU nano 风格交互式编辑器，以 Display 块可点击程序形式运行——在 Display 模块内渲染编辑器（文件头、行号、可移动光标、`^`帮助栏、`Ctrl-X` 关闭按钮）；键盘可编辑（增删、光标移动、分页、`^W` 查找、`^A/^K` 标记剪切、`^C/^V` 复制粘贴），`^O` 保存到目标机文件、`^X` 退出；支持 `nano [文件]` 打开现有文件或直接编辑目标机文件树。
 - **ForkBomb 蓝屏防护**：运行在 unshare RAM 层内的 ForkBomb 内存喷射被限制在该层容量内；层满时在该层内 OOM 终止 ForkBomb 并报 Insufficient Memory，不会触发主机 `crash` / 蓝屏。
 
 ## 已知限制

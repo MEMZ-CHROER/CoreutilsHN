@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using Hacknet;
 
 namespace Coreutils
 {
-    // 终端状态快照（进入 sh 新终端时保存，退出时恢复）
+    // 终端状态快照（进入 sh/zsh 新终端时保存，退出时恢复）
     internal sealed class TerminalSnapshot
     {
         internal List<string> History = new List<string>();
@@ -59,6 +60,7 @@ namespace Coreutils
         internal UnshareExe NamespaceLayer;
         internal NsenterExe OwnerNsenter;
         internal TerminalSnapshot TermSnap;
+        internal string ShellName;
         internal bool Active = true;
     }
 
@@ -78,13 +80,12 @@ namespace Coreutils
             return null;
         }
 
-        internal static ShellSession Push(OS os, UnshareExe owner, UnshareExe namespaceLayer, NsenterExe ownerNsenter)
+        internal static ShellSession Push(OS os, UnshareExe owner, UnshareExe namespaceLayer, NsenterExe ownerNs, string shellName)
         {
             var t = os != null ? os.terminal : null;
             var snap = t != null ? TerminalSnapshot.Capture(os) : null;
             if (t != null)
             {
-                // 重新起一个终端：清空历史/命令历史并恢复默认提示符
                 t.reset();
                 if (t.runCommands == null) t.runCommands = new List<string>();
                 t.runCommands.Clear();
@@ -99,8 +100,9 @@ namespace Coreutils
                 Os = os,
                 OwnerLayer = owner,
                 NamespaceLayer = namespaceLayer,
-                OwnerNsenter = ownerNsenter,
+                OwnerNsenter = ownerNs,
                 TermSnap = snap,
+                ShellName = shellName,
                 Active = true
             };
             lock (Sync) { All.Add(s); }
@@ -189,36 +191,45 @@ namespace Coreutils
 
         private static int Sh(Ctx c, string[] args)
         {
-            return StartSession(c, "sh: new terminal started (type 'exit' to leave)");
+            return StartSession(c, "sh");
         }
 
         private static int Zsh(Ctx c, string[] args)
         {
-            int rc = StartSession(c, "zsh: new terminal started (type 'exit' to leave)");
+            int rc = StartSession(c, "zsh");
             if (rc != 0) return rc;
+            var os = c.Os;
+            if (os == null) return 0;
+            string user = (os.connectedComp ?? os.thisComputer).currentUser.name ?? "admin";
+            string rcPath = "/home/" + user + "/.zshrc";
+            LoadRcFile(c, rcPath);
+            var sess = ShellSessions.Current(os);
+            if (sess != null && os.terminal != null)
+            {
+                string host = (os.connectedComp ?? os.thisComputer).idName ??
+                              (os.connectedComp ?? os.thisComputer).ip ?? "host";
+                os.terminal.prompt = string.Format("%s@%s %s> ", user, host, user);
+            }
+            return 0;
+        }
+
+        private static void LoadRcFile(Ctx c, string path)
+        {
             try
             {
                 var os = c.Os;
-                if (os != null)
+                Folder dir;
+                var fe = Fs.ResolveFile(os, path, out dir);
+                if (fe == null) return;
+                foreach (var line in Fs.SplitLines(fe.data))
                 {
-                    string user = (os.connectedComp ?? os.thisComputer).currentUser.name ?? "admin";
-                    string rcPath = "/home/" + user + "/.zshrc";
-                    Folder dir;
-                    var fe = Fs.ResolveFile(os, rcPath, out dir);
-                    if (fe != null)
-                    {
-                        foreach (var line in Fs.SplitLines(fe.data))
-                        {
-                            string tl = line.Trim();
-                            if (tl.Length == 0 || tl.StartsWith("#")) continue;
-                            if (IsAssignment(tl)) tl = "export " + tl;
-                            Shell.Run(tl, os);
-                        }
-                    }
+                    string tl = line.Trim();
+                    if (tl.Length == 0 || tl.StartsWith("#")) continue;
+                    if (IsAssignment(tl)) tl = "export " + tl;
+                    Shell.Run(tl, os);
                 }
             }
             catch { }
-            return 0;
         }
 
         private static bool IsAssignment(string s)
@@ -229,12 +240,12 @@ namespace Coreutils
             return i < s.Length && s[i] == '=';
         }
 
-        private static int StartSession(Ctx c, string banner)
+        private static int StartSession(Ctx c, string shellName)
         {
             var os = c.Os;
             if (os == null || os.terminal == null)
             {
-                c.Err.WriteLine(banner.Substring(0, banner.IndexOf(':')) + ": no terminal");
+                c.Err.WriteLine(shellName + ": no terminal");
                 return 1;
             }
             var cur = ShellSessions.Current(os);
@@ -260,8 +271,8 @@ namespace Coreutils
                 nsLayer = ownerLayer;
                 ownerNs = null;
             }
-            ShellSessions.Push(os, ownerLayer, nsLayer, ownerNs);
-            c.Out.WriteLine(banner);
+            ShellSessions.Push(os, ownerLayer, nsLayer, ownerNs, shellName);
+            c.Out.WriteLine(string.Format("{0}: new terminal started (type 'exit' to leave)", shellName));
             return 0;
         }
 
@@ -274,7 +285,10 @@ namespace Coreutils
                 return 1;
             }
             ShellSessions.Close(s);
-            if (s.OwnerLayer == null && s.OwnerNsenter == null) c.Out.WriteLine("exit");
+            var os = c.Os;
+            if (os != null && os.terminal != null)
+                os.terminal.prompt = "> ";
+            c.Out.WriteLine("exit");
             return 0;
         }
 
@@ -291,12 +305,7 @@ namespace Coreutils
             {
                 int eq = a.IndexOf('=');
                 if (eq > 0)
-                {
-                    string name = a.Substring(0, eq);
-                    string val = a.Substring(eq + 1);
-                    Shell.SetSessionEnv(c.Os, name, val);
-                }
-                // 无 '=' 时仅确认已导出（SessionEnv 已合并进 Env）
+                    Shell.SetSessionEnv(c.Os, a.Substring(0, eq), a.Substring(eq + 1));
             }
             return 0;
         }
@@ -325,7 +334,7 @@ namespace Coreutils
                     c.Out.WriteLine(kv.Key + "=" + kv.Value);
                 return 0;
             }
-            var list = args.ToList();
+            var list = new List<string>(args);
             if (list.Count > 0 && list[0] == "--") list.RemoveAt(0);
             Shell.SetPositional(c.Os, list);
             return 0;
@@ -399,23 +408,19 @@ namespace Coreutils
             {
                 if (map == null) return 0;
                 foreach (var kv in map.OrderBy(x => x.Key, StringComparer.Ordinal))
-                    c.Out.WriteLine("alias " + kv.Key + "=" + kv.Value);
+                    c.Out.WriteLine("alias " + kv.Key + "='" + kv.Value + "'");
                 return 0;
             }
             foreach (var a in args)
             {
                 int eq = a.IndexOf('=');
                 if (eq > 0)
-                {
-                    string name = a.Substring(0, eq);
-                    string val = a.Substring(eq + 1);
-                    Shell.SetAlias(c.Os, name, val);
-                }
+                    Shell.SetAlias(c.Os, a.Substring(0, eq), a.Substring(eq + 1));
                 else
                 {
                     string val;
                     if (map != null && map.TryGetValue(a, out val))
-                        c.Out.WriteLine("alias " + a + "=" + val);
+                        c.Out.WriteLine("alias " + a + "='" + val + "'");
                     else
                     {
                         c.Err.WriteLine("alias: " + a + ": not found");
@@ -428,7 +433,7 @@ namespace Coreutils
 
         private static int Bracket(Ctx c, string[] args)
         {
-            var list = args.ToList();
+            var list = new List<string>(args);
             if (list.Count > 0)
             {
                 string last = list[list.Count - 1];
