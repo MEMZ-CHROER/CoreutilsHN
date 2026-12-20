@@ -88,6 +88,7 @@ namespace Coreutils
                 {
                     var p = PermStore.Writable(comp, fe);
                     ChmodEntry(c, () => p.Mode, m => p.Mode = m, modeSpec, isOctal, octal, path, ref rc);
+                    PermStore.Commit(comp, fe, p);
                 }
                 else
                 {
@@ -97,6 +98,7 @@ namespace Coreutils
                         var p = PermStore.WritableDir(comp, fo);
                         ChmodEntry(c, () => p.DirMode >= 0 ? p.DirMode : p.Mode, m => p.DirMode = m,
                             modeSpec, isOctal, octal, path, ref rc);
+                        PermStore.CommitDir(comp, fo, p);
                         if (recursive) ChmodTree(c, comp, fo, modeSpec, isOctal, octal, ref rc);
                     }
                     else
@@ -135,12 +137,14 @@ namespace Coreutils
             {
                 var p = PermStore.Writable(comp, f);
                 ChmodEntry(c, () => p.Mode, m => p.Mode = m, spec, isOctal, octal, f.name, ref rc);
+                PermStore.Commit(comp, f, p);
             }
             foreach (var sub in root.folders)
             {
                 var p = PermStore.WritableDir(comp, sub);
                 ChmodEntry(c, () => p.DirMode >= 0 ? p.DirMode : p.Mode, m => p.DirMode = m,
                     spec, isOctal, octal, sub.name, ref rc);
+                PermStore.CommitDir(comp, sub, p);
                 ChmodTree(c, comp, sub, spec, isOctal, octal, ref rc);
             }
         }
@@ -169,6 +173,7 @@ namespace Coreutils
                 {
                     var p = PermStore.Writable(comp, fe);
                     ApplyOwner(c, p, owner, group, path, ref rc);
+                    PermStore.Commit(comp, fe, p);
                 }
                 else
                 {
@@ -177,6 +182,7 @@ namespace Coreutils
                     {
                         var p = PermStore.WritableDir(comp, fo);
                         ApplyOwner(c, p, owner, group, path, ref rc);
+                        PermStore.CommitDir(comp, fo, p);
                         if (recursive) ChownTree(c, comp, fo, owner, group, ref rc);
                     }
                     else
@@ -195,11 +201,13 @@ namespace Coreutils
             {
                 var p = PermStore.Writable(comp, f);
                 ApplyOwner(c, p, owner, group, f.name, ref rc);
+                PermStore.Commit(comp, f, p);
             }
             foreach (var sub in root.folders)
             {
                 var p = PermStore.WritableDir(comp, sub);
                 ApplyOwner(c, p, owner, group, sub.name, ref rc);
+                PermStore.CommitDir(comp, sub, p);
                 ChownTree(c, comp, sub, owner, group, ref rc);
             }
         }

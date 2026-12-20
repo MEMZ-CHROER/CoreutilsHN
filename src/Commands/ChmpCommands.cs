@@ -251,6 +251,7 @@ namespace Coreutils
 
             var comp = c.Target;
             string user = comp.currentUser.name ?? "admin";
+            var osRef = c.Os;
 
             // --create：模拟 mknod（Hacknet 无真实设备节点，记录类型与主次设备号）
             if (create)
@@ -286,6 +287,7 @@ namespace Coreutils
                 p.DeviceType = devKind;
                 p.Major = major;
                 p.Minor = minor;
+                PermStore.Commit(comp, fe, p);
                 Dmesg.Log(c.Os, "chmp: created device node " + (devKind == 'b' ? "block" : "char") +
                     " " + major + ":" + minor + " at " + target);
                 c.Out.WriteLine("Created " + target + " with mode " +
@@ -299,9 +301,12 @@ namespace Coreutils
             Folder tfo = null;
             PermStore.Perm perm;
             bool isDir = false;
+            FileEntry writeFe = null;
+            Folder writeFo = null;
             if (tfe != null)
             {
                 perm = PermStore.Get(comp, tfe);
+                writeFe = tfe;
             }
             else
             {
@@ -314,6 +319,7 @@ namespace Coreutils
                 isDir = true;
                 perm = PermStore.GetDir(comp, tfo);
                 if (perm.DirMode < 0) perm.DirMode = perm.Mode;
+                writeFo = tfo;
             }
 
             // 当前值
@@ -334,7 +340,7 @@ namespace Coreutils
                 Folder ddir;
                 var dfe = Fs.ResolveFile(c.Os, copyDst, out ddir);
                 PermStore.Perm dstPerm;
-                if (dfe != null) { dstPerm = PermStore.Get(comp, dfe); writeIsDir = false; }
+                if (dfe != null) { dstPerm = PermStore.Get(comp, dfe); writeIsDir = false; writeFe = dfe; writeFo = null; }
                 else
                 {
                     var dfo = Fs.ResolveDir(c.Os, copyDst);
@@ -346,6 +352,8 @@ namespace Coreutils
                     writeIsDir = true;
                     dstPerm = PermStore.GetDir(comp, dfo);
                     if (dstPerm.DirMode < 0) dstPerm.DirMode = dstPerm.Mode;
+                    writeFe = null;
+                    writeFo = dfo;
                 }
                 int srcPerm = writeIsDir ? dstPerm.DirMode : dstPerm.Mode;
                 int srcSpecial = dstPerm.Special;
@@ -384,6 +392,9 @@ namespace Coreutils
                 writePerm.Mode = newPerm;
             }
             writePerm.Special = newSpecial;
+            // 持久化
+            if (writeFe != null) PermStore.Commit(comp, writeFe, writePerm);
+            else if (writeFo != null) PermStore.CommitDir(comp, writeFo, writePerm);
 
             // Sticky/suid 等特殊位变化记入日志
             if (newSpecial != 0 || curSpecial != 0)

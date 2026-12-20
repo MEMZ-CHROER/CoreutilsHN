@@ -111,6 +111,28 @@ namespace Coreutils
             return cur.searchForFile(name);
         }
 
+        /// <summary>Resolve a directory on a specific computer (no OS needed).</summary>
+        internal static Folder ResolveDirOn(Computer comp, string path)
+        {
+            if (comp == null) return null;
+            if (string.IsNullOrEmpty(path) || path == "/" || path == ".") return comp.files.root;
+            Folder cur = IsAbs(path) ? comp.files.root : comp.files.root;
+            foreach (var part in path.Split(Sep, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part == ".") continue;
+                if (part == "..")
+                {
+                    var p = ParentOf(comp.files.root, cur);
+                    if (p != null) cur = p;
+                    continue;
+                }
+                var f = cur.searchForFolder(part);
+                if (f == null) return null;
+                cur = f;
+            }
+            return cur;
+        }
+
         /// <summary>Absolute path of a folder from the target computer root.</summary>
         internal static string AbsPath(OS os, Folder folder)
         {
@@ -195,7 +217,10 @@ namespace Coreutils
                 Walk(sub, p, onDir, onFile);
             }
             foreach (var fe in f.files)
+            {
+                if (fe.name.StartsWith(".csel-", StringComparison.Ordinal)) continue; // 元数据不计入
                 if (onFile != null) onFile(fe, JoinPath(prefix, fe.name));
+            }
         }
 
         /// <summary>Game write permission (admin on remote, anything local).</summary>
@@ -334,7 +359,8 @@ namespace Coreutils
             return list;
         }
 
-        /// <summary>Match a directory listing against a glob; dirs returned with trailing '/'</summary>
+        /// <summary>Match a directory listing against a glob; dirs returned with trailing '/'.
+        /// Hidden metadata files (.csel-*) are never matched.</summary>
         internal static List<string> GlobMatches(Folder dir, string pattern)
         {
             var list = new List<string>();
@@ -342,7 +368,10 @@ namespace Coreutils
             foreach (var f in dir.folders)
                 if (GlobMatch(pattern, f.name)) list.Add(f.name + "/");
             foreach (var f in dir.files)
+            {
+                if (f.name.StartsWith(".csel-", StringComparison.Ordinal)) continue;
                 if (GlobMatch(pattern, f.name)) list.Add(f.name);
+            }
             return list;
         }
 
@@ -357,7 +386,7 @@ namespace Coreutils
             foreach (var p in files)
             {
                 Folder dir; var fe = ResolveFile(c.Os, p, out dir);
-                if (fe == null)
+                if (fe == null || Coreutils.FsHidden.IsHidden(fe))
                 {
                     c.Err.WriteLine(cmd + ": " + p + ": No such file or directory");
                     code = 1;

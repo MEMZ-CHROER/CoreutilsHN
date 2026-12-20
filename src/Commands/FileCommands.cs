@@ -75,7 +75,12 @@ namespace Coreutils
         {
             var names = new List<string>();
             foreach (var f in dir.folders) names.Add(f.name + "/");
-            foreach (var f in dir.files) names.Add(f.name);
+            foreach (var f in dir.files)
+            {
+                // 隐藏元数据文件（.csel-*）永远不可见，保持游戏原貌
+                if (FsHidden.IsHidden(f)) continue;
+                names.Add(f.name);
+            }
             if (showAll) { names.Add("./"); names.Add("../"); }
             names.Sort(StringComparer.OrdinalIgnoreCase);
             foreach (var n in names)
@@ -205,6 +210,7 @@ namespace Coreutils
                 Folder sd = Fs.ResolveDir(c.Os, Fs.DirName(src) == "." ? "" : Fs.DirName(src));
                 string sname = Fs.BaseName(src);
                 if (sd == null) { c.Err.WriteLine("mv: " + src + ": No such file or directory"); continue; }
+                var comp = c.Os.connectedComp ?? c.Os.thisComputer;
                 var fe = sd.searchForFile(sname);
                 if (fe != null)
                 {
@@ -213,6 +219,10 @@ namespace Coreutils
                     var exist = (dstDir ?? dstParent).searchForFile(name);
                     if (exist != null) exist.data = fe.data;
                     else { fe.name = name; (dstDir ?? dstParent).files.Add(fe); }
+                    // 权限记录迁移：旧路径删除 + 新路径提交
+                    PermStore.RemoveFile(comp, fe);
+                    var mp = PermStore.Writable(comp, fe);
+                    PermStore.Commit(comp, fe, mp);
                     continue;
                 }
                 var sub = sd.searchForFolder(sname);
@@ -220,7 +230,14 @@ namespace Coreutils
                 {
                     string name = dstName ?? sname;
                     sd.folders.Remove(sub);
-                    if ((dstDir ?? dstParent).searchForFolder(name) == null) { sub.name = name; (dstDir ?? dstParent).folders.Add(sub); }
+                    if ((dstDir ?? dstParent).searchForFolder(name) == null)
+                    {
+                        sub.name = name;
+                        (dstDir ?? dstParent).folders.Add(sub);
+                        PermStore.RemoveDir(comp, sub);
+                        var mp = PermStore.WritableDir(comp, sub);
+                        PermStore.CommitDir(comp, sub, mp);
+                    }
                     continue;
                 }
                 c.Err.WriteLine("mv: " + src + ": No such file or directory");
@@ -237,21 +254,43 @@ namespace Coreutils
             if (args.Count == 0) { c.Err.WriteLine("rm: missing operand"); return 1; }
             if (!Fs.CanWrite(c.Os)) { c.Err.WriteLine("rm: Permission denied"); return 1; }
             int code = 0;
+            var comp = c.Os.connectedComp ?? c.Os.thisComputer;
             foreach (var p in args)
             {
                 var dir = Fs.ResolveDir(c.Os, Fs.DirName(p) == "." ? "" : Fs.DirName(p));
                 string name = Fs.BaseName(p);
                 if (dir == null) { if (!force) { c.Err.WriteLine("rm: " + p + ": No such file or directory"); code = 1; } continue; }
+                // 元数据文件（.csel-*）不可通过 rm 暴力删除（避免权限库/定时任务被误清）
+                if (name.StartsWith(".csel-", StringComparison.Ordinal) || name == "csel-perms.db")
+                {
+                    c.Err.WriteLine("rm: cannot remove '" + p + "': Operation not permitted");
+                    code = 1;
+                    continue;
+                }
                 bool any = false;
-                foreach (var fe in Fs.MatchFiles(dir, name)) { dir.files.Remove(fe); any = true; }
+                foreach (var fe in Fs.MatchFiles(dir, name))
+                {
+                    dir.files.Remove(fe);
+                    PermStore.RemoveFile(comp, fe);
+                    any = true;
+                }
                 foreach (var f in Fs.MatchFolders(dir, name))
                 {
                     if (!rec) { c.Err.WriteLine("rm: cannot remove '" + p + "': Is a directory"); code = 1; continue; }
+                    RemovePermTree(comp, f);
                     dir.folders.Remove(f); any = true;
                 }
                 if (!any && !force) { c.Err.WriteLine("rm: " + p + ": No such file or directory"); code = 1; }
             }
             return code;
+        }
+
+        /// <summary>递归清理目录树内所有条目的权限记录。</summary>
+        private static void RemovePermTree(Computer comp, Folder root)
+        {
+            foreach (var fe in root.files) PermStore.RemoveFile(comp, fe);
+            foreach (var sub in root.folders) RemovePermTree(comp, sub);
+            PermStore.RemoveDir(comp, root);
         }
 
         private static int Rmdir(Ctx c, string[] a)
@@ -362,6 +401,7 @@ namespace Coreutils
             foreach (var f in dir.files)
             {
                 if (type == "d") continue;
+                if (FsHidden.IsHidden(f)) continue; // 元数据文件对 find 不可见
                 if (namePat == null || Fs.Wild(namePat, f.name, ic)) c.Out.WriteLine(Fs.JoinPath(path, f.name));
             }
         }

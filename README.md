@@ -68,7 +68,8 @@ dotnet build CoreutilsHN-CSEL.csproj -p:OpenHacknet=false  :: 原版 Steam HN（
 - **`chmp`**（chmod 增强，移植自 chmp 1.0）：十字符符号模式 `-rwxr-x--x` / `drwx--x--t` / `crw-rw-rw-`（`s`/`S` suid 开/关、`s`/`S` sgid、`t`/`T` sticky，类型字符仅校验不改变目标类型）；八进制 `755`/`4755`/`1777`（第 4 位为特殊位）；`+rwx------ --append` 按位或追加；`-7133` 逐组八进制减法（负数归零，`-7777` 连特殊位一起清）；`chmp ---------- SRC --copy DST` 把模式应用到 SRC 现有权限后写到 DST（SRC 本身不变）；`chmp 666 /dev/null --create -c "1,3"` 模拟 mknod 创建设备节点记录（`stat` 显示 char/block major,minor）。
 - **用户**：`su [-] [USER]` 切换目标机 `currentUser`（本机/adminIP 免密，远程需密码校验 `Computer.users`）；`passwd` 从 stdin 读新密码改写 `UserDetail`（struct 写回）；`tty/logname/groups/who/last` 输出会话信息。
 - **进程调度**：每个进程有模拟的 nice/affinity/io 元数据（`ProcMeta`，addExe 时自动盖章）；`nice -n N CMD` 前缀注入、`renice N PID` 改运行中进程、`taskset/ionice` 同理；`ps -f` 与 `top` 显示 NI 列。
-- **`crontab`**：`-l` 列出 / `-e` 在 nano 中编辑 / `-r` 移除 / 文件或 stdin 安装（5 字段 cron 格式，`*`、数字、`*/n`、`a-b`、逗号列表均支持）；条目存 `/var/spool/cron/crontabs/<user>`；`crond` 调度器随游戏主循环每帧检查，按游戏时间（os.timer，1 现实秒 = 1 游戏分钟）触发匹配任务，后台线程执行。
+- **`crontab`**：`-l` 列出 / `-e` 在 nano 中编辑 / `-r` 移除 / 文件或 stdin 安装（5 字段 cron 格式，`*`、数字、`*/n`、`a-b`、逗号列表均支持）；条目存 `/sys/.csel-crontab.<user>`（隐藏元数据文件）；`crond` 调度器随游戏主循环每帧检查，按游戏时间（os.timer，1 现实秒 = 1 游戏分钟）触发匹配任务，后台线程执行。
 - **`man`**：全部命令的 NAME/SYNOPSIS/DESCRIPTION/OPTIONS/SEE ALSO 手册页；`man -k KEYWORD` 关键字搜索（`whatis`/`apropos` 同义）。
 - **`dmesg`**：内核环形日志（每机 256 条）；启动时写入按计算机指纹生成的模拟引导序列；unshare/nsenter/ForkBomb/su/cron/权限拒绝等事件实时追加；`-c` 清空。
+- **持久化与零侵入**：权限位（chmod/chmp/chown 的 mode/special/owner 与设备节点）与 crontab 条目实时落盘到目标机文件树根的 `/.csel-perms.db` / `/.csel-crontab.<user>` —— 随游戏存档序列化保存（读档自动恢复）、随联机存档共享（其他玩家装了 CoreutilsHN 就能看到同样的权限/定时任务）。这些 `.csel-*` 元数据文件对 `ls`（含 `-a`）、`find`、`du`、glob、`cat`、`rm` 全部不可见，且**不创建任何新文件夹**（`/var` 已移除）——未安装 CoreutilsHN 的玩家看到的文件系统与原版完全一致。
 - **ForkBomb 蓝屏防护**：运行在 unshare RAM 层内的 ForkBomb 内存喷射被限制在该层容量内；层满时在该层内 OOM 终止 ForkBomb 并报 Insufficient Memory，不会触发主机 `crash` / 蓝屏。

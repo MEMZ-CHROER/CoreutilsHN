@@ -9,30 +9,28 @@ namespace Coreutils
     /// <summary>
     /// 定时任务系统：
     /// crontab -l / -e(nano 打开) / -r / 文件安装（参数或 stdin）；
-    /// 条目持久化在目标机 /var/spool/cron/crontabs/&lt;user&gt;；
+    /// 条目持久化在目标机 /sys/.csel-crontab.&lt;user&gt;（隐藏元数据文件，随存档持久化）；
     /// Crond.Tick 由 OS.Update postfix 每帧调用（游戏线程），按 os.timer 秒触发匹配作业。
     /// </summary>
     internal static class CrontabCommands
     {
-        private const string SpoolDir = "/var/spool/cron/crontabs";
+        private const string SpoolDir = "/";
 
         internal static void Register()
         {
             Commands.Add("crontab", Crontab);
         }
 
-        private static string SpoolPath(string user)
+        internal static string SpoolPath(string user)
         {
-            return SpoolDir + "/" + user;
+            return SpoolDir + "/.csel-crontab." + user;
         }
 
         private static string LoadSpool(OS os)
         {
             var comp = os.connectedComp ?? os.thisComputer;
             string user = comp.currentUser.name ?? "admin";
-            Folder dir;
-            var fe = Fs.ResolveFile(os, SpoolPath(user), out dir);
-            return fe != null ? fe.data : "";
+            return FsHidden.ReadHidden(comp, SpoolPath(user)) ?? "";
         }
 
         private static bool SaveSpool(OS os, string content)
@@ -40,19 +38,7 @@ namespace Coreutils
             var comp = os.connectedComp ?? os.thisComputer;
             string user = comp.currentUser.name ?? "admin";
             if (!Fs.CanWrite(os)) return false;
-            // 保证 spool 目录存在
-            Folder root = comp.files.root;
-            Folder var = root.searchForFolder("var");
-            if (var == null) { var = new Folder("var"); root.folders.Add(var); }
-            Folder spool = var.searchForFolder("spool");
-            if (spool == null) { spool = new Folder("spool"); var.folders.Add(spool); }
-            Folder cron = spool.searchForFolder("cron");
-            if (cron == null) { cron = new Folder("cron"); spool.folders.Add(cron); }
-            Folder tabs = cron.searchForFolder("crontabs");
-            if (tabs == null) { tabs = new Folder("crontabs"); cron.folders.Add(tabs); }
-            var exist = tabs.searchForFile(user);
-            if (exist != null) exist.data = content;
-            else tabs.files.Add(new FileEntry(content, user));
+            FsHidden.WriteHidden(comp, SpoolPath(user), content);
             return true;
         }
 
@@ -274,9 +260,8 @@ namespace Coreutils
             {
                 var comp = os.connectedComp ?? os.thisComputer;
                 string user = comp.currentUser.name ?? "admin";
-                Folder dir;
-                var fe = Fs.ResolveFile(os, "/var/spool/cron/crontabs/" + user, out dir);
-                return fe != null && fe.data.Trim().Length > 0 ? fe.data : null;
+                string data = FsHidden.ReadHidden(comp, CrontabCommands.SpoolPath(user));
+                return !string.IsNullOrEmpty(data) && data.Trim().Length > 0 ? data : null;
             }
             catch { return null; }
         }
