@@ -6,7 +6,7 @@ using Hacknet;
 
 namespace Coreutils
 {
-    [BepInPlugin("dev.csel.coreutils", "CoreutilsHN-CSEL", "1.0.0")]
+    [BepInPlugin("dev.csel.coreutils", "CoreutilsHN-CSEL", "1.2.0")]
     public class CoreutilsPlugin : HacknetPlugin
     {
         public override bool Load()
@@ -31,11 +31,13 @@ namespace Coreutils
                 new HarmonyMethod(typeof(UnshareManager), nameof(UnshareManager.ForkBombUpdatePrefix)), null, "ForkBombExe.Update");
             TryPatch(h, AccessTools.Method(typeof(ForkBombExe), "Completed"),
                 new HarmonyMethod(typeof(UnshareManager), nameof(UnshareManager.ForkBombCompletedPrefix)), null, "ForkBombExe.Completed");
+            TryPatch(h, AccessTools.Method(typeof(Terminal), "doGui"),
+                new HarmonyMethod(typeof(FocusHooks), nameof(FocusHooks.TerminalGuiPrefix)), null, "Terminal.doGui (focus)");
             var pl = AccessTools.TypeByName("Hacknet.ProgramList");
             if (pl != null)
                 TryPatch(h, AccessTools.Method(pl, "init"), null,
                     new HarmonyMethod(typeof(ExecuteHook), nameof(ExecuteHook.ProgramListPostfix)), "ProgramList.init");
-            Console.WriteLine("[Coreutils] v1.0.0 loaded");
+            Console.WriteLine("[Coreutils] v1.2.0 loaded");
             return true;
         }
 
@@ -55,7 +57,7 @@ namespace Coreutils
             try
             {
                 var c = new Microsoft.Xna.Framework.Color?(Microsoft.Xna.Framework.Color.Magenta);
-                Label(816f, 244f, "+ Coreutils v1.0.0", c);
+                Label(816f, 244f, "+ Coreutils v1.2.0", c);
             }
             catch { }
         }

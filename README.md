@@ -1,7 +1,7 @@
 # CoreutilsHN-CSEL
 
 Hacknet 终端 coreutils 扩展 —— CSEL 的独立附属 mod（独立 csproj / 独立程序集 / 独立 GUID）。
-软依赖 CSEL：CSEL 存在时主菜单在 `+CSEL v1.8.0` 正下方用品红绘制 `+ Coreutils v1.0.0`，并可与 CSEL 命令在同一条管道中混用；CSEL 缺失时独立工作。
+软依赖 CSEL：CSEL 存在时主菜单在 `+CSEL v1.8.0` 正下方用品红绘制 `+ Coreutils v1.2.0`，并可与 CSEL 命令在同一条管道中混用；CSEL 缺失时独立工作。
 
 ## 构建
 
