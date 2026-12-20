@@ -258,6 +258,10 @@ namespace Coreutils
             {
                 ExecStmt(program, os);
             }
+            catch (ReturnSignal)
+            {
+                // $() 内的 return：输出已收集，忽略信号
+            }
             finally
             {
                 Sink = origSink;
@@ -269,16 +273,32 @@ namespace Coreutils
         {
             var toks = Lex(line);
             if (toks.Count == 0) return false;
-            if (line.IndexOf("$(", StringComparison.Ordinal) >= 0) return true;
+            if (line.IndexOf("$(", StringComparison.Ordinal) >= 0 ||
+                line.IndexOf("$((=", StringComparison.Ordinal) >= 0) return true;
             foreach (var t in toks) if (t.Kind != K.Word) return true;
             if (toks[0].Kind != K.Word) return false;
             if (Commands.Map.ContainsKey(toks[0].Text)) return true;
+            // shell 关键字 / 控制流开头（if/for/while/case/function）→ 接管
+            if (ControlKeywords.Contains(toks[0].Text)) return true;
+            // 函数定义 name() 或已定义函数调用
+            if (toks.Count >= 3 && toks[1].Text == "(" && toks[2].Text == ")") return true;
+            if (FuncNameExists(toks[0].Text)) return true;
             // 首词是已定义的 alias → 也由 shell 接管
             var aliases = GetAliases(null);
             if (aliases != null)
             {
                 foreach (var kv in aliases)
                     if (string.Equals(kv.Key, toks[0].Text, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        private static bool FuncNameExists(string name)
+        {
+            lock (FuncLock)
+            {
+                foreach (var kv in Functions)
+                    if (kv.Value.ContainsKey(name)) return true;
             }
             return false;
         }
@@ -468,9 +488,6 @@ namespace Coreutils
                     if (tagPos >= 0) text = rest.Substring(0, tagPos);
                     else text = rest;
                     text = text.TrimStart(' ', '\t');
-                    text = text.Replace("\\n", "\n");
-                    // 存入 pending stdin：追加到该命令的 args 后面作为特殊标记，
-                    // 简化实现：把文本放入 StdinProvider，命令体保留 <<TAG 供识别
                     PendingHereDoc = text;
                     sb.Append("<<").Append(tag);
                     i = tagPos >= 0 ? j + tagPos + tag.Length : line.Length;
@@ -557,7 +574,13 @@ namespace Coreutils
                     else list.Add(new Tok { Kind = K.Amp });
                     continue;
                 }
-                if (c == ';') { flush(); list.Add(new Tok { Kind = K.Semi }); continue; }
+                if (c == ';' || c == '(' || c == ')' || c == '{' || c == '}')
+                {
+                    flush();
+                    if (c == ';') { list.Add(new Tok { Kind = K.Semi }); continue; }
+                    list.Add(new Tok { Kind = K.Word, Text = c.ToString(), Quoted = false });
+                    continue;
+                }
                 if (c == '>')
                 {
                     flush();
@@ -797,9 +820,35 @@ namespace Coreutils
                     if (i < toks.Count) i++;
                     continue;
                 }
-                var body = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { ";;", "esac" }, os);
-                // 吃掉 ;;（Lex 层 ;; 是两个 Semi token）
-                while (i < toks.Count && toks[i].Kind == K.Semi) i++;
+                // 逐句解析 case 体，遇 ";;"（连续两个 Semi）或 esac 停止
+                var bodyStmts = new List<Stmt>();
+                while (i < toks.Count)
+                {
+                    // 跳过分隔符，检测 ;; 边界
+                    bool dblSemi = false;
+                    while (i < toks.Count && toks[i].Kind != K.Word)
+                    {
+                        if (toks[i].Kind == K.Semi)
+                        {
+                            // 检查下一个是否也是 Semi
+                            if (i + 1 < toks.Count && toks[i + 1].Kind == K.Semi)
+                            {
+                                dblSemi = true;
+                                i += 2;
+                                break;
+                            }
+                        }
+                        i++;
+                    }
+                    if (dblSemi) break;
+                    if (i >= toks.Count) break;
+                    if (toks[i].Kind == K.Word && toks[i].Text == "esac") break;
+                    int before = i;
+                    var st = ParseStmt(toks, ref i, os);
+                    if (i == before) { i++; continue; }
+                    if (st != null) bodyStmts.Add(st);
+                }
+                var body = new SeqStmt { Items = bodyStmts };
                 SkipSeparators(toks, ref i);
                 cs.Arms.Add(new KeyValuePair<List<string>, Stmt>(pats, body));
             }
@@ -900,6 +949,9 @@ namespace Coreutils
                 if (t.Kind == K.Word)
                 {
                     if (st.Args.Count == 0 && !st.Redirect && !expectTarget && IsControlKeyword(t.Text))
+                        break;
+                    // 括号/花括号 token 不属于词法参数（函数定义、分组、case 专用）
+                    if (t.Text == "(" || t.Text == ")" || t.Text == "{" || t.Text == "}")
                         break;
                     if (expectTarget) { st.Target = t.Text; expectTarget = false; i++; continue; }
                     st.Args.Add(t.Text);
