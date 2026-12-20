@@ -27,6 +27,11 @@ dotnet build CoreutilsHN-CSEL.csproj -p:OpenHacknet=false  :: 原版 Steam HN（
 - **`$(...)` 命令替换**：在参数位置直接执行子命令，结果作为参数传入。支持嵌套（`echo $(base64 -d $(cat file))`）。
   - `analyze` 在 `$(...)` 中会同步刷新 delayer 动画，保证输出被捕获。
   - 结果若含空格/换行会被包裹为单个参数 token；若为单个词则原样插入。
+- **`$(( EXPR ))` 算术展开**：`+ - * / %`、`**` 幂、括号、变量名直接引用（`echo $((x*2+1))`）。
+- **函数**：`function name() { ... }` / `name() { ... }` / `function name { ... }` 三种写法；`name args...` 调用（位置参数 `$1..$n` 自动绑定，调用后恢复）；`local VAR=值` 函数局部变量；`return N` 从函数返回退出码。
+- **`case VAR in pat|pat) ... ;; esac`**：glob 模式匹配分支（`*` 兜底）。
+- **here-doc**：`CMD <<TAG TEXT TAG` 单行变体（TEXT 作为 CMD 的 stdin），`echo $'\\n'` 转义换行。
+- **`read VAR...`**：从 stdin 读一行赋值给变量（`echo "a b" | read x y`）。
 - **`sh` / `zsh` 会话**：`sh` 重新起一个终端（清空历史，提示符 `> `）；`zsh` 等同 `sh` 但启动时读取并逐行执行 `/home/<user>/.zshrc`（`KEY=value` 视为 export、`alias x=y`、`#` 注释）；`exit` 退出当前会话并恢复上一层终端状态。
 - 管道中间段输出完全静默；只有最后一段显示到终端
 - 管道/组合中的非 coreutils 命令会委托给游戏原版（含 CSEL 的 `cxxx` 命令），输出被捕获后送入管道

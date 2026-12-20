@@ -187,6 +187,50 @@ namespace Coreutils
             Commands.Add("alias", Alias);
             Commands.Add("[", Bracket);
             Commands.Add("[[", Bracket);
+            Commands.Add("local", Local);
+            Commands.Add("return", ReturnCmd);
+            Commands.Add("read", ReadCmd);
+        }
+
+        private static int Local(Ctx c, string[] args)
+        {
+            foreach (var a in args)
+            {
+                int eq = a.IndexOf('=');
+                string name = eq > 0 ? a.Substring(0, eq) : a;
+                string val = eq > 0 ? a.Substring(eq + 1) : "";
+                Shell.SetLocal(c.Os, name, val);
+            }
+            return 0;
+        }
+
+        private static int ReturnCmd(Ctx c, string[] args)
+        {
+            int code = 0;
+            if (args.Length > 0) int.TryParse(args[0], out code);
+            throw new Shell.ReturnSignal(code);
+        }
+
+        private static int ReadCmd(Ctx c, string[] args)
+        {
+            // read VAR... —— 从 stdin 取一行按 IFS 空白分词赋给变量
+            if (args.Length == 0)
+            {
+                c.Err.WriteLine("read: usage: read VAR...");
+                return 1;
+            }
+            string line = "";
+            var lines = Fs.SplitLines(c.Stdin);
+            if (lines.Length > 0) line = lines[0];
+            var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < args.Length; i++)
+            {
+                string v = i < parts.Length ? parts[i] : "";
+                // 单变量：整行（保留空白）；多变量：逐词
+                if (args.Length == 1) v = line.Trim();
+                Shell.SetSessionEnv(c.Os, args[i], v);
+            }
+            return 0;
         }
 
         private static int Sh(Ctx c, string[] args)

@@ -357,6 +357,24 @@ namespace Coreutils
             Add("chown", "chown [-R] USER[:GROUP] FILE...", "change file owner and group (admin only)", new[] { "-R  recursive" }, new[] { "chgrp" });
             Add("chgrp", "chgrp [-R] GROUP FILE...", "change group ownership", new[] { "-R  recursive" }, new[] { "chown" });
             Add("md5", "md5 FILE", "MD5 hash (alias of md5sum)", null);
+            // 别名与补充条目
+            Add("egrep", "egrep [OPTIONS] PATTERN [FILE]...", "extended regex grep (alias of grep -E)", null, new[] { "grep", "fgrep" });
+            Add("fgrep", "fgrep [OPTIONS] PATTERN [FILE]...", "fixed-string grep (alias of grep -F)", null, new[] { "grep" });
+            Add("bunzip2", "bunzip2 FILE", "decompress bzip2 (HBZ2)", null, new[] { "bzip2", "bzcat" });
+            Add("bzcat", "bzcat FILE", "decompress bzip2 to stdout", null, new[] { "bzip2" });
+            Add("unxz", "unxz FILE", "decompress xz (HXZ1)", null, new[] { "xz" });
+            Add("xzcat", "xzcat FILE", "decompress xz to stdout", null, new[] { "xz" });
+            Add("zcat", "zcat FILE", "decompress gzip to stdout", null, new[] { "gzip" });
+            Add("netcat", "netcat [-z] HOST PORT", "alias of nc", null, new[] { "nc" });
+            Add("true", "true", "do nothing, successfully (exit 0)", null, new[] { "false" });
+            Add("false", "false", "do nothing, unsuccessfully (exit 1)", null, new[] { "true" });
+            Add("sum", "sum [FILE]...", "checksum and count blocks (BSD sum)", null, new[] { "cksum" });
+            Add("local", "local VAR=VALUE...", "create a function-local variable", null, new[] { "export" });
+            Add("return", "return [N]", "return from a shell function with exit code N", null, new[] { "function" });
+            Add("read", "read VAR...", "read a line from stdin into variables", null, new[] { "local" });
+            Add(".", ". FILE", "alias of source", null, new[] { "source" });
+            Add("[", "[ EXPR ]", "alias of test (requires closing ])", null, new[] { "test", "[[" });
+            Add("[[", "[[ EXPR ]]", "extended test (&&/|| safe inside)", null, new[] { "test" });
         }
     }
 }

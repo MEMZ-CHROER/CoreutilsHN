@@ -49,6 +49,7 @@ namespace Coreutils
             bool showAll = Fs.ShortFlag(a, 'a');
             bool longFmt = Fs.ShortFlag(a, 'l');
             bool rec = Fs.ShortFlag(a, 'R') || Fs.LongFlag(a, "--recursive");
+            bool classify = Fs.ShortFlag(a, 'F') || Fs.LongFlag(a, "--classify");
             var paths = new List<string>();
             foreach (var x in a) if (x.Length > 0 && x[0] != '-') paths.Add(x);
             if (paths.Count == 0) paths.Add(".");
@@ -65,13 +66,13 @@ namespace Coreutils
                     continue;
                 }
                 if (paths.Count > 1) c.Out.WriteLine(p + ":");
-                LsDir(c, dir, longFmt, showAll, rec, "");
+                LsDir(c, dir, longFmt, showAll, rec, "", classify);
                 if (paths.Count > 1) c.Out.WriteLine("");
             }
             return code;
         }
 
-        private static void LsDir(Ctx c, Folder dir, bool longFmt, bool showAll, bool rec, string prefix)
+        private static void LsDir(Ctx c, Folder dir, bool longFmt, bool showAll, bool rec, string prefix, bool classify = false)
         {
             var names = new List<string>();
             foreach (var f in dir.folders) names.Add(f.name + "/");
@@ -79,7 +80,15 @@ namespace Coreutils
             {
                 // 隐藏元数据文件（.csel-*）永远不可见，保持游戏原貌
                 if (FsHidden.IsHidden(f)) continue;
-                names.Add(f.name);
+                if (classify)
+                {
+                    var p = PermStore.Get(c.Target, f);
+                    char t = p.DeviceType != '\0' ? p.DeviceType : '-';
+                    if (t == 'c' || t == 'b') names.Add(f.name + "=");
+                    else if ((p.Mode & 0111) != 0) names.Add(f.name + "*");
+                    else names.Add(f.name);
+                }
+                else names.Add(f.name);
             }
             if (showAll) { names.Add("./"); names.Add("../"); }
             names.Sort(StringComparer.OrdinalIgnoreCase);

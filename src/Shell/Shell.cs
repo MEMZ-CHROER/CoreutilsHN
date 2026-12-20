@@ -108,6 +108,28 @@ namespace Coreutils
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private static readonly object AliasLock = new object();
 
+        // shell 函数表（per OS，会话生命周期）
+        private static readonly Dictionary<OS, Dictionary<string, FuncStmt>> Functions =
+            new Dictionary<OS, Dictionary<string, FuncStmt>>();
+        private static readonly object FuncLock = new object();
+        // local 变量栈（函数调用链）
+        [ThreadStatic] private static List<Dictionary<string, string>> LocalScopes;
+
+        internal static void ClearFunctions(OS os)
+        {
+            lock (FuncLock) { Functions.Remove(os); }
+        }
+
+        private static Dictionary<string, FuncStmt> FuncsOf(OS os)
+        {
+            lock (FuncLock)
+            {
+                Dictionary<string, FuncStmt> d;
+                if (!Functions.TryGetValue(os, out d)) { d = new Dictionary<string, FuncStmt>(StringComparer.Ordinal); Functions[os] = d; }
+                return d;
+            }
+        }
+
         internal static Dictionary<string, string> GetSessionEnv(OS os)
         {
             Dictionary<string, string> d;
@@ -141,6 +163,14 @@ namespace Coreutils
         {
             if (args == null || args.Count == 0) Positional.Remove(os);
             else Positional[os] = new List<string>(args);
+        }
+
+        /// <summary>local 变量：写入最内层 local 作用域（无作用域时落到会话环境）。</summary>
+        internal static void SetLocal(OS os, string name, string value)
+        {
+            if (LocalScopes != null && LocalScopes.Count > 0)
+                LocalScopes[LocalScopes.Count - 1][name] = value;
+            else SetSessionEnv(os, name, value);
         }
 
         internal static Dictionary<string, string> GetAliases(OS os)
@@ -220,7 +250,7 @@ namespace Coreutils
             inner = ExpandSubstitutions(inner, os);
             var toks = Lex(inner);
             toks = ExpandGlobs(toks, os);
-            var program = ParseProgram(toks);
+            var program = ParseProgram(toks, os);
             var origSink = Sink;
             var buf = new StringBuilder();
             Sink = delegate(OS o, string s) { buf.Append(s).Append('\n'); };
@@ -256,13 +286,203 @@ namespace Coreutils
         internal static int Run(string line, OS os)
         {
             try { os.validCommand = true; } catch { }
+            line = ExpandHereDocs(line, os);
+            line = ExpandArithmetic(line, os);
             line = ExpandSubstitutions(line, os);
             var toks = Lex(line);
             toks = ExpandVarsInTokens(toks, os);
             toks = ExpandGlobs(toks, os);
-            var program = ParseProgram(toks);
-            return ExecStmt(program, os);
+            var program = ParseProgram(toks, os);
+            try
+            {
+                return ExecStmt(program, os);
+            }
+            catch (ReturnSignal sig)
+            {
+                return sig.Code; // 顶层 return：当作退出码
+            }
         }
+
+        /// <summary>$(( EXPR )) 算术展开（在 $() 之前处理）。</summary>
+        private static string ExpandArithmetic(string line, OS os)
+        {
+            if (line.IndexOf("$((", StringComparison.Ordinal) < 0) return line;
+            var sb = new StringBuilder();
+            int i = 0;
+            bool inS = false, inD = false;
+            while (i < line.Length)
+            {
+                char ch = line[i];
+                if (!inD && ch == '\'') { inS = !inS; sb.Append(ch); i++; continue; }
+                if (!inS && ch == '"') { inD = !inD; sb.Append(ch); i++; continue; }
+                if (!inS && i + 2 < line.Length && ch == '$' && line[i + 1] == '(' && line[i + 2] == '(')
+                {
+                    int depth = 2, j = i + 3;
+                    bool subS = false, subD = false;
+                    while (j < line.Length && depth > 0)
+                    {
+                        char c = line[j];
+                        if (!subS && !subD)
+                        {
+                            if (c == '\'') subS = true;
+                            else if (c == '"') subD = true;
+                            else if (c == '(') depth++;
+                            else if (c == ')') depth--;
+                        }
+                        else if (subS && c == '\'') subS = false;
+                        else if (subD && c == '"') subD = false;
+                        j++;
+                    }
+                    if (depth == 0)
+                    {
+                        string expr = line.Substring(i + 3, j - i - 4);
+                        expr = ExpandArithmetic(expr, os);
+                        // 变量替换（去 $ 前缀交给 bc 式求值）
+                        string expanded = ExpandOne(expr, os);
+                        string val = EvalArith(expanded, os);
+                        sb.Append(val);
+                        i = j;
+                        continue;
+                    }
+                }
+                sb.Append(line[i]);
+                i++;
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>算术表达式求值：数字、+ - * / % **、括号、变量名（查会话/局部环境）。</summary>
+        private static string EvalArith(string expr, OS os)
+        {
+            try
+            {
+                string s = expr.Replace("$", "");
+                var env = GetSessionEnv(os);
+                if (LocalScopes != null && LocalScopes.Count > 0)
+                {
+                    // 局部作用域优先
+                    foreach (var kv in LocalScopes[LocalScopes.Count - 1])
+                        s = System.Text.RegularExpressions.Regex.Replace(s,
+                            @"\b" + System.Text.RegularExpressions.Regex.Escape(kv.Key) + @"\b", kv.Value);
+                }
+                if (env != null)
+                {
+                    foreach (var kv in env)
+                        s = System.Text.RegularExpressions.Regex.Replace(s,
+                            @"\b" + System.Text.RegularExpressions.Regex.Escape(kv.Key) + @"\b", kv.Value);
+                }
+                var pos = 0;
+                double v = ArithExpr(s, ref pos);
+                if (v == Math.Floor(v) && Math.Abs(v) < 1e15) return ((long)v).ToString();
+                return v.ToString("0.##########");
+            }
+            catch { return "0"; }
+        }
+
+        private static double ArithExpr(string s, ref int p)
+        {
+            double v = ArithTerm(s, ref p);
+            while (p < s.Length)
+            {
+                if (s[p] == '+') { p++; v += ArithTerm(s, ref p); }
+                else if (s[p] == '-') { p++; v -= ArithTerm(s, ref p); }
+                else break;
+            }
+            return v;
+        }
+
+        private static double ArithTerm(string s, ref int p)
+        {
+            double v = ArithPow(s, ref p);
+            while (p < s.Length)
+            {
+                if (s[p] == '*') { p++; v *= ArithPow(s, ref p); }
+                else if (s[p] == '/') { double d = ArithPow(s, ref p); v = d != 0 ? v / d : 0; }
+                else if (s[p] == '%') { double d = ArithPow(s, ref p); v = d != 0 ? v % d : 0; }
+                else break;
+            }
+            return v;
+        }
+
+        private static double ArithPow(string s, ref int p)
+        {
+            double v = ArithUnary(s, ref p);
+            while (p + 1 < s.Length && s[p] == '*' && s[p + 1] == '*')
+            {
+                p += 2;
+                v = Math.Pow(v, ArithUnary(s, ref p));
+            }
+            return v;
+        }
+
+        private static double ArithUnary(string s, ref int p)
+        {
+            while (p < s.Length && char.IsWhiteSpace(s[p])) p++;
+            if (p < s.Length && s[p] == '-') { p++; return -ArithUnary(s, ref p); }
+            if (p < s.Length && s[p] == '+') { p++; return ArithUnary(s, ref p); }
+            if (p < s.Length && s[p] == '(')
+            {
+                p++;
+                double v = ArithExpr(s, ref p);
+                if (p < s.Length && s[p] == ')') p++;
+                return v;
+            }
+            int start = p;
+            while (p < s.Length && (char.IsDigit(s[p]) || s[p] == '.')) p++;
+            if (p > start)
+            {
+                double v;
+                if (double.TryParse(s.Substring(start, p - start), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out v)) return v;
+            }
+            return 0;
+        }
+
+        /// <summary>here-doc：CMD <<TAG …TAG 展开为 CMD 的 stdin（在词法分析前剥离）。</summary>
+        private static string ExpandHereDocs(string line, OS os)
+        {
+            if (line.IndexOf("<<", StringComparison.Ordinal) < 0) return line;
+            var sb = new StringBuilder();
+            int i = 0;
+            bool inS = false, inD = false;
+            while (i < line.Length)
+            {
+                char ch = line[i];
+                if (!inD && ch == '\'') { inS = !inS; sb.Append(ch); i++; continue; }
+                if (!inS && ch == '"') { inD = !inD; sb.Append(ch); i++; continue; }
+                if (!inS && ch == '<' && i + 1 < line.Length && line[i + 1] == '<' &&
+                    !(i + 2 < line.Length && line[i + 2] == '<'))
+                {
+                    int j = i + 2;
+                    while (j < line.Length && (line[j] == ' ' || line[j] == '\t')) j++;
+                    // 消除型 here-doc << 被当作重定向 —— Hacknet 无多行输入，从后续文本取 TAG 行内内容：
+                    // 语法 CMD <<TAG TEXT TAG（同行约定，Hacknet 单行 shell 的实用变体）
+                    int tagStart = j;
+                    while (j < line.Length && line[j] != ' ' && line[j] != '\t') j++;
+                    string tag = line.Substring(tagStart, j - tagStart);
+                    if (tag.Length == 0) { sb.Append(line[i]); i++; continue; }
+                    // TEXT 从 tag 之后到行尾（或下一个 TAG 出现处）
+                    string rest = line.Substring(j);
+                    string text;
+                    int tagPos = rest.IndexOf(tag, StringComparison.Ordinal);
+                    if (tagPos >= 0) text = rest.Substring(0, tagPos);
+                    else text = rest;
+                    text = text.TrimStart(' ', '\t');
+                    text = text.Replace("\\n", "\n");
+                    // 存入 pending stdin：追加到该命令的 args 后面作为特殊标记，
+                    // 简化实现：把文本放入 StdinProvider，命令体保留 <<TAG 供识别
+                    PendingHereDoc = text;
+                    sb.Append("<<").Append(tag);
+                    i = tagPos >= 0 ? j + tagPos + tag.Length : line.Length;
+                    continue;
+                }
+                sb.Append(line[i]);
+                i++;
+            }
+            return sb.ToString();
+        }
+
+        [ThreadStatic] internal static string PendingHereDoc;
 
         /// <summary>
         /// 对未加引号的 Word token 做 $VAR / $1..$9 / $@ / $* / $# 展开（单 token 内，保留分词）。
@@ -428,11 +648,18 @@ namespace Coreutils
         private sealed class IfStmt : Stmt { internal Stmt Cond; internal Stmt Then; internal Stmt Else; }
         private sealed class ForStmt : Stmt { internal string Var; internal List<string> Words; internal Stmt Body; }
         private sealed class WhileStmt : Stmt { internal Stmt Cond; internal Stmt Body; }
+        private sealed class FuncStmt : Stmt { internal string Name; internal List<string> Params; internal Stmt Body; }
+        private sealed class CaseStmt : Stmt
+        {
+            internal string Word;
+            internal List<KeyValuePair<List<string>, Stmt>> Arms = new List<KeyValuePair<List<string>, Stmt>>();
+        }
+        internal sealed class ReturnSignal : Exception { internal int Code; internal ReturnSignal(int code) : base("return") { Code = code; } }
 
         private static readonly HashSet<string> ControlKeywords =
             new HashSet<string>(StringComparer.Ordinal)
             {
-                "if", "then", "else", "fi", "for", "in", "do", "done", "while"
+                "if", "then", "else", "fi", "for", "in", "do", "done", "while", "case", "esac", "function"
             };
 
         private static bool IsControlKeyword(string w)
@@ -440,13 +667,13 @@ namespace Coreutils
             return ControlKeywords.Contains(w);
         }
 
-        private static Stmt ParseProgram(List<Tok> toks)
+        private static Stmt ParseProgram(List<Tok> toks, OS os)
         {
             int i = 0;
-            return ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal));
+            return ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal), os);
         }
 
-        private static SeqStmt ParseSeq(List<Tok> toks, ref int i, HashSet<string> stops)
+        private static SeqStmt ParseSeq(List<Tok> toks, ref int i, HashSet<string> stops, OS os)
         {
             var seq = new List<Stmt>();
             string pendingOp = ";";
@@ -463,7 +690,7 @@ namespace Coreutils
                 if (i >= toks.Count) break;
                 if (toks[i].Kind == K.Word && stops != null && stops.Contains(toks[i].Text)) break;
                 int before = i;
-                var st = ParseStmt(toks, ref i);
+                var st = ParseStmt(toks, ref i, os);
                 if (i == before)
                 {
                     // 解析器没有消费任何 token（如孤立关键字 done/fi/then/else）：
@@ -479,17 +706,105 @@ namespace Coreutils
             return s;
         }
 
-        private static Stmt ParseStmt(List<Tok> toks, ref int i)
+        private static Stmt ParseStmt(List<Tok> toks, ref int i, OS os)
         {
             if (i < toks.Count && toks[i].Kind == K.Word)
             {
                 string kw = toks[i].Text;
-                if (kw == "if") return ParseIf(toks, ref i);
-                if (kw == "for") return ParseFor(toks, ref i);
-                if (kw == "while") return ParseWhile(toks, ref i);
+                if (kw == "if") return ParseIf(toks, ref i, os);
+                if (kw == "for") return ParseFor(toks, ref i, os);
+                if (kw == "while") return ParseWhile(toks, ref i, os);
+                if (kw == "case") return ParseCase(toks, ref i, os);
+                if (kw == "function") return ParseFunc(toks, ref i, os);
+                // POSIX 风格函数定义：name ( )
+                if (i + 2 < toks.Count && toks[i + 1].Kind == K.Word && toks[i + 1].Text == "(" &&
+                    toks[i + 2].Kind == K.Word && toks[i + 2].Text == ")")
+                    return ParseFunc(toks, ref i, os);
             }
             var pipe = ParsePipeline(toks, ref i);
             return new PipeStmt { Pipe = pipe };
+        }
+
+        private static Stmt ParseFunc(List<Tok> toks, ref int i, OS os)
+        {
+            bool hasKw = toks[i].Text == "function";
+            i++; // 跳过 'function' 或函数名
+            if (i >= toks.Count || toks[i].Kind != K.Word) return null;
+            string name = toks[i].Text;
+            i++;
+            if (hasKw)
+            {
+                // function name() 或 function name
+                if (i < toks.Count && toks[i].Kind == K.Word && toks[i].Text == "(")
+                {
+                    i++;
+                    if (i < toks.Count && toks[i].Text == ")") i++;
+                }
+            }
+            else
+            {
+                // name() 形式，调用时已确认 name ( )
+                i += 2;
+            }
+            SkipSeparators(toks, ref i);
+            // 函数体：{ ... } 或单条命令
+            Stmt body;
+            if (i < toks.Count && toks[i].Kind == K.Word && toks[i].Text == "{")
+            {
+                i++;
+                body = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "}" }, os);
+                TryConsumeWord(toks, ref i, "}");
+            }
+            else
+            {
+                var single = new SeqStmt();
+                if (i < toks.Count)
+                {
+                    var st = ParseStmt(toks, ref i, os);
+                    if (st != null) single.Items.Add(st);
+                }
+                body = single;
+            }
+            if (!string.IsNullOrEmpty(name))
+                FuncsOf(os)[name] = new FuncStmt { Name = name, Params = new List<string>(), Body = body };
+            return new FuncStmt { Name = name, Params = new List<string>(), Body = body };
+        }
+
+        private static Stmt ParseCase(List<Tok> toks, ref int i, OS os)
+        {
+            i++; // 'case'
+            string word = "";
+            if (i < toks.Count && toks[i].Kind == K.Word) { word = toks[i].Text; i++; }
+            SkipSeparators(toks, ref i);
+            TryConsumeWord(toks, ref i, "in");
+            var cs = new CaseStmt { Word = word };
+            SkipSeparators(toks, ref i);
+            while (i < toks.Count && !(toks[i].Kind == K.Word && toks[i].Text == "esac"))
+            {
+                // 模式列表：pat1 | pat2 )
+                var pats = new List<string>();
+                while (i < toks.Count)
+                {
+                    if (toks[i].Kind == K.Word && toks[i].Text == ")") { i++; break; }
+                    if (toks[i].Kind != K.Word) { i++; continue; }
+                    if (toks[i].Text == "esac") break;
+                    pats.Add(toks[i].Text);
+                    i++;
+                }
+                if (pats.Count == 0 && !(i < toks.Count && toks[i].Kind == K.Word && toks[i].Text == "esac"))
+                {
+                    // 无法推进：强制跳过防死循环
+                    if (i < toks.Count) i++;
+                    continue;
+                }
+                var body = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { ";;", "esac" }, os);
+                // 吃掉 ;;（Lex 层 ;; 是两个 Semi token）
+                while (i < toks.Count && toks[i].Kind == K.Semi) i++;
+                SkipSeparators(toks, ref i);
+                cs.Arms.Add(new KeyValuePair<List<string>, Stmt>(pats, body));
+            }
+            TryConsumeWord(toks, ref i, "esac");
+            return cs;
         }
 
         private static void SkipSeparators(List<Tok> toks, ref int i)
@@ -507,10 +822,10 @@ namespace Coreutils
             return false;
         }
 
-        private static Stmt ParseIf(List<Tok> toks, ref int i)
+        private static Stmt ParseIf(List<Tok> toks, ref int i, OS os)
         {
             i++; // 'if'
-            var cond = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "then" });
+            var cond = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "then" }, os);
             if (!TryConsumeWord(toks, ref i, "then"))
             {
                 // 缺 then：把已解析的条件当普通 pipeline 执行（不回退，避免死循环）
@@ -518,15 +833,15 @@ namespace Coreutils
                 foreach (var st in cond.Items) fb.Items.Add(st);
                 return fb;
             }
-            var thenB = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "else", "fi" });
+            var thenB = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "else", "fi" }, os);
             Stmt elseB = null;
             if (TryConsumeWord(toks, ref i, "else"))
-                elseB = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "fi" });
+                elseB = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "fi" }, os);
             TryConsumeWord(toks, ref i, "fi");
             return new IfStmt { Cond = cond, Then = thenB, Else = elseB };
         }
 
-        private static Stmt ParseFor(List<Tok> toks, ref int i)
+        private static Stmt ParseFor(List<Tok> toks, ref int i, OS os)
         {
             i++; // 'for'
             string var = "x";
@@ -552,16 +867,16 @@ namespace Coreutils
                 if (hasIn) return new ForStmt { Var = var, Words = words, Body = new SeqStmt() };
                 return new ForStmt { Var = var, Words = null, Body = new SeqStmt() };
             }
-            var body = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "done" });
+            var body = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "done" }, os);
             TryConsumeWord(toks, ref i, "done");
             // 有 in 子句 → 词表就是 words（可为空 = 零迭代）；无 in 子句 → null = 遍历位置参数
             return new ForStmt { Var = var, Words = hasIn ? words : null, Body = body };
         }
 
-        private static Stmt ParseWhile(List<Tok> toks, ref int i)
+        private static Stmt ParseWhile(List<Tok> toks, ref int i, OS os)
         {
             i++; // 'while'
-            var cond = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "do" });
+            var cond = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "do" }, os);
             if (!TryConsumeWord(toks, ref i, "do"))
             {
                 // 缺 do：把条件 pipeline 当普通命令执行一次，不进入循环
@@ -569,7 +884,7 @@ namespace Coreutils
                 foreach (var st in cond.Items) fb.Items.Add(st);
                 return fb;
             }
-            var body = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "done" });
+            var body = ParseSeq(toks, ref i, new HashSet<string>(StringComparer.Ordinal) { "done" }, os);
             TryConsumeWord(toks, ref i, "done");
             return new WhileStmt { Cond = cond, Body = body };
         }
@@ -677,7 +992,35 @@ namespace Coreutils
                 }
                 return last;
             }
+            if (s is FuncStmt)
+            {
+                var f = (FuncStmt)s;
+                if (!string.IsNullOrEmpty(f.Name)) return 0; // 定义语句：已入表
+                return 0;
+            }
+            if (s is CaseStmt)
+            {
+                var cs = (CaseStmt)s;
+                string val = ExpandOne(cs.Word, os);
+                foreach (var arm in cs.Arms)
+                {
+                    foreach (var pat in arm.Key)
+                    {
+                        if (pat == "*" || Fs.GlobMatch(pat, val))
+                            return ExecStmt(arm.Value, os);
+                    }
+                }
+                return 0;
+            }
             return 0;
+        }
+
+        /// <summary>展开单个词（变量替换用，复用 Ctx.Expand）。</summary>
+        private static string ExpandOne(string word, OS os)
+        {
+            if (string.IsNullOrEmpty(word) || word.IndexOf('$') < 0) return word;
+            var tmpCtx = new Ctx(os, "", new System.IO.StringWriter(), new System.IO.StringWriter());
+            return tmpCtx.Expand(word);
         }
 
         // ── Pipeline execution ───────────────────────────────────────
@@ -688,6 +1031,36 @@ namespace Coreutils
 
         private static int RunPipe(List<Stage> stages, OS os)
         {
+            if (stages.Count == 1 && stages[0].Args.Count > 0 && !stages[0].Redirect)
+            {
+                // 函数调用：第一个词命中函数表 → 函数体内联执行
+                Dictionary<string, FuncStmt> funcs = FuncsOf(os);
+                FuncStmt fn = null;
+                lock (FuncLock) { funcs.TryGetValue(stages[0].Args[0], out fn); }
+                if (fn != null)
+                {
+                    var args = stages[0].Args.Skip(1).ToList();
+                    var prevPos = GetPositional(os);
+                    SetPositional(os, args);
+                    if (LocalScopes == null) LocalScopes = new List<Dictionary<string, string>>();
+                    var scope = new Dictionary<string, string>(StringComparer.Ordinal);
+                    LocalScopes.Add(scope);
+                    try
+                    {
+                        // 形参绑定：f a b → $1=a $2=b（作为局部变量叠加在 positional 上）
+                        return ExecStmt(fn.Body, os);
+                    }
+                    catch (ReturnSignal sig)
+                    {
+                        return sig.Code;
+                    }
+                    finally
+                    {
+                        LocalScopes.RemoveAt(LocalScopes.Count - 1);
+                        SetPositional(os, prevPos);
+                    }
+                }
+            }
             string input = "";
             int code = 0;
             for (int i = 0; i < stages.Count; i++)
@@ -710,7 +1083,14 @@ namespace Coreutils
                     if (!PermissionOk(os, argv[0])) { se.WriteLine(argv[0] + ": Permission denied"); code = 1; }
                     else
                     {
-                        var ctx = new Ctx(os, input, so, se);
+                        // here-doc 内容：首个命令且无管道输入时作为 stdin
+                        string stdinData = input;
+                        if (i == 0 && stdinData.Length == 0 && PendingHereDoc != null)
+                        {
+                            stdinData = PendingHereDoc;
+                            PendingHereDoc = null;
+                        }
+                        var ctx = new Ctx(os, stdinData, so, se);
                         var args = argv.Skip(1).ToArray();
                         try { code = fn(ctx, args); }
                         catch (Exception e) { se.WriteLine(argv[0] + ": " + e.Message); code = 1; }
