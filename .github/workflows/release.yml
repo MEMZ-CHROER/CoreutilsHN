@@ -2,7 +2,6 @@ name: Build & Release
 
 on:
   push:
-    branches: [master]
     tags: ['v*']
   workflow_dispatch:
 
@@ -30,19 +29,17 @@ jobs:
         run: |
           $version = [regex]::Match((Get-Content -Raw 'src/Plugin.cs'), 'BepInPlugin\("dev\.csel\.coreutils",\s*"CoreutilsHN-CSEL",\s*"([^"]+)"\)').Groups[1].Value
           if ([string]::IsNullOrWhiteSpace($version)) { $version = '0.0.0' }
+          # 仅 tag 触发时发正式 Release；GitHub 自动把最新正式版标为 Latest
           if ('${{ github.ref_type }}' -eq 'tag') {
             $tag = '${{ github.ref_name }}'
             $name = "CoreutilsHN $tag"
-            $pre = 'false'
           } else {
-            $tag = 'latest'
-            $name = "CoreutilsHN Latest Build (v$version)"
-            $pre = 'true'
+            $tag = 'v' + $version
+            $name = "CoreutilsHN $tag"
           }
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "name=$name" >> $env:GITHUB_OUTPUT
-          "prerelease=$pre" >> $env:GITHUB_OUTPUT
 
       - name: Publish release
         uses: ncipollo/release-action@v1
@@ -54,7 +51,6 @@ jobs:
             Automated build for `${{ steps.meta.outputs.tag }}` (v${{ steps.meta.outputs.version }}, commit `${{ github.sha }}`).
 
             Install: place `CoreutilsHN.dll` into `BepInEx/plugins/`.
-          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           artifacts: bin/Release/net472/CoreutilsHN.dll
           allowUpdates: true
           replacesArtifacts: true
