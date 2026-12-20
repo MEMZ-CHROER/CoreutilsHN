@@ -47,6 +47,16 @@ namespace Coreutils
             ArchiveCommands.Register();
             ProcCommands.Register();
             NanoCommand.Register();
+            SysDiagCommands.Register();
+            PermCommands.Register();
+            UserCommands.Register();
+            LessCommand.Register();
+            JobCommands.Register();
+            IntrospectCommands.Register();
+            ProcCtlCommands.Register();
+            NetExtraCommands.Register();
+            CrontabCommands.Register();
+            ManCommands.Register();
 
             foreach (var n in new[] { "ls", "find", "stat" }) Need[n] = 2;
             foreach (var n in new[] { "cat", "head", "tail", "nl", "tac", "rev", "wc", "cut", "paste",

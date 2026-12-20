@@ -427,6 +427,9 @@ namespace Coreutils
                 // unshare 是独立层（sibling 不属于任何已有层），nsenter 有自己的生命周期
                 if (exe is UnshareExe) return true;
                 if (exe is NsenterExe) return true;
+                // 非层路由路径（无 ram 层 / 原生 addExe）也要盖章元数据 + 日志
+                ProcMetaStore.Stamp(os, exe);
+                ProcCtl.Apply(exe, os);
                 var comp = os.connectedComp ?? os.thisComputer;
                 if (exe.needsProxyAccess && comp != null && comp.proxyActive)
                 {
@@ -445,7 +448,7 @@ namespace Coreutils
                         layer = sess.NamespaceLayer;
                 }
                 if (layer == null) layer = FindActiveRamLayer(os);
-                if (layer == null) return true; // 无 ram 层：走游戏原始逻辑
+                if (layer == null) return true; // 无 ram 层：走游戏原始逻辑（已盖章）
 
                 int used = RamUsed(os, layer);
                 int cap = layer.RamCapacity > 0 ? layer.RamCapacity : os.totalRam;
@@ -459,6 +462,9 @@ namespace Coreutils
                 exe.LoadContent();
                 os.exes.Add(exe);
                 AssignOwner(exe, layer);
+                ProcMetaStore.Stamp(os, exe);
+                ProcCtl.Apply(exe, os);
+                Dmesg.Log(os, "coreutils: process " + exe.PID + " (" + (exe.IdentifierName ?? "?") + ") started in ram namespace L" + layer.Depth);
                 return false;
             }
             catch
@@ -507,6 +513,10 @@ namespace Coreutils
         internal static void UpdatePostfix(OS __instance)
         {
             try { DrainPendingRemovals(); }
+            catch { }
+            try { ProcMetaStore.Prune(__instance); }
+            catch { }
+            try { Crond.Tick(__instance); }
             catch { }
             try { PruneAndRestoreRam(__instance); }
             catch { }

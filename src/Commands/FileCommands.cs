@@ -84,12 +84,35 @@ namespace Coreutils
                 bool isDir = n.EndsWith("/");
                 string bare = n.TrimEnd('/');
                 string size = "";
-                if (!isDir)
+                string mode;
+                string owner;
+                string group;
+                if (isDir)
+                {
+                    var sub = dir.searchForFolder(bare);
+                    if (bare == "." || bare == ".." || sub == null) { mode = "drwxr-xr-x"; owner = "admin"; group = "admin"; }
+                    else
+                    {
+                        var p = PermStore.GetDir(c.Target, sub);
+                        int dm = p.DirMode >= 0 ? p.DirMode : p.Mode;
+                        mode = "d" + PermStore.FormatMode(dm);
+                        owner = p.Owner; group = p.Group;
+                    }
+                    size = "4096";
+                }
+                else
                 {
                     var fe = dir.searchForFile(bare);
-                    if (fe != null) size = fe.data.Length.ToString();
+                    if (fe != null)
+                    {
+                        var p = PermStore.Get(c.Target, fe);
+                        mode = "-" + PermStore.FormatMode(p.Mode);
+                        owner = p.Owner; group = p.Group;
+                        size = fe.data.Length.ToString();
+                    }
+                    else { mode = "-rw-r--r--"; owner = "admin"; group = "admin"; }
                 }
-                c.Out.WriteLine((isDir ? "drwxr-xr-x" : "-rw-r--r--") + "  1 admin admin " + (size.Length > 0 ? size.PadLeft(8) : "       -") + " " + n);
+                c.Out.WriteLine(mode + "  1 " + owner.PadRight(8) + group.PadRight(8) + (size.Length > 0 ? size.PadLeft(8) : "       -") + " " + n);
             }
             if (!rec) return;
             foreach (var sub in dir.folders)
@@ -389,7 +412,12 @@ namespace Coreutils
                     var dir = Fs.ResolveDir(c.Os, p);
                     if (dir != null)
                     {
+                        var dp = PermStore.GetDir(c.Target, dir);
+                        int dm = dp.DirMode >= 0 ? dp.DirMode : dp.Mode;
                         c.Out.WriteLine("  File: " + p);
+                        c.Out.WriteLine("  Size: 4096 bytes");
+                        c.Out.WriteLine("  Mode: " + PermStore.FormatMode(dm) + "  Octal: " + Convert.ToString(dm, 8));
+                        c.Out.WriteLine(" Owner: " + dp.Owner + ":" + dp.Group);
                         c.Out.WriteLine("  Type: directory");
                         c.Out.WriteLine("Entries: " + (dir.files.Count + dir.folders.Count));
                         continue;
@@ -398,8 +426,11 @@ namespace Coreutils
                     code = 1;
                     continue;
                 }
+                var fp = PermStore.Get(c.Target, fe);
                 c.Out.WriteLine("  File: " + p);
                 c.Out.WriteLine("  Size: " + fe.data.Length + " bytes");
+                c.Out.WriteLine("  Mode: " + PermStore.FormatMode(fp.Mode) + "  Octal: " + Convert.ToString(fp.Mode, 8));
+                c.Out.WriteLine(" Owner: " + fp.Owner + ":" + fp.Group);
                 c.Out.WriteLine(" Lines: " + Fs.SplitLines(fe.data).Length);
                 c.Out.WriteLine("  Type: " + Describe(fe));
                 c.Out.WriteLine(" Birth: T+" + fe.secondCreatedAt + "s");

@@ -42,22 +42,24 @@ namespace Coreutils
             var os = c.Os;
             if (os.exes == null || os.exes.Count == 0) return 0;
             var sb = new StringBuilder();
-            if (f) sb.Append("  USER       PID PPID %CPU %MEM  COMMAND\n");
-            else   sb.Append("  PID    NAME\n");
+            if (f) sb.Append("  USER       PID  NI %CPU %MEM  COMMAND\n");
+            else   sb.Append("  PID  NI    NAME\n");
             for (int i = 0; i < os.exes.Count; i++)
             {
                 var exe = os.exes[i];
                 if (pid > 0 && exe.PID != pid) continue;
                 if (nameFilter != null && exe.IdentifierName != null &&
                     !exe.IdentifierName.Contains(nameFilter)) continue;
+                var meta = ProcMetaStore.Get(os, exe);
+                int ni = meta != null ? meta.Nice : 0;
                 if (f)
                 {
-                    sb.Append(string.Format("admin   {0,5}   {1,4}   {2,4}  {3,4}  {4}\n",
-                        exe.PID, "0", "0.0", "0.0", exe.IdentifierName ?? ""));
+                    sb.Append(string.Format("admin   {0,5} {1,3}  {2,4}  {3,4}  {4}\n",
+                        exe.PID, ni, "0.0", "0.0", exe.IdentifierName ?? ""));
                 }
                 else
                 {
-                    sb.Append(string.Format("{0,-6} {1}\n", exe.PID, exe.IdentifierName ?? ""));
+                    sb.Append(string.Format("{0,-6} {1,3} {2}\n", exe.PID, ni, exe.IdentifierName ?? ""));
                 }
             }
             c.Out.Write(sb.ToString());
@@ -103,8 +105,11 @@ namespace Coreutils
                 string layer = "";
                 var owner = UnshareManager.GetRamOwner(e);
                 if (owner != null) layer = " [unshare L" + owner.Depth + "]";
-                c.Out.WriteLine(string.Format("{0,4}  admin {1,4}  {2}{3}",
-                    e.PID, e.ramCost, e.IdentifierName ?? "", layer));
+                var meta = ProcMetaStore.Get(os, e);
+                int ni = meta != null ? meta.Nice : 0;
+                string niTag = ni != 0 ? " NI=" + ni : "";
+                c.Out.WriteLine(string.Format("{0,4}  admin {1,4}  {2}{3}{4}",
+                    e.PID, e.ramCost, e.IdentifierName ?? "", layer, niTag));
             }
             return 0;
         }

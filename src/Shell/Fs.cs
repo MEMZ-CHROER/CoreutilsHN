@@ -80,6 +80,37 @@ namespace Coreutils
             return dir.searchForFile(name);
         }
 
+        /// <summary>Resolve a file on a specific computer (for tftp/wget style remote access).</summary>
+        internal static FileEntry ResolveFileOn(OS os, Computer comp, string path, out Folder dir)
+        {
+            dir = null;
+            if (comp == null || string.IsNullOrEmpty(path)) return null;
+            string name = BaseName(path);
+            string d = DirName(path);
+            Folder cur = IsAbs(path) ? comp.files.root : Current(os);
+            if (!IsAbs(path))
+            {
+                // 相对路径仍从当前目录走，但基于对端文件系统
+                cur = ResolveDir(os, "") ?? comp.files.root;
+            }
+            foreach (var part in d.Split(Sep, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part == ".") continue;
+                if (part == "..")
+                {
+                    var p = ParentOf(comp.files.root, cur);
+                    if (p != null) cur = p;
+                    continue;
+                }
+                var f = cur.searchForFolder(part);
+                if (f == null) { dir = null; return null; }
+                cur = f;
+            }
+            dir = cur;
+            if (name.Length == 0) return null;
+            return cur.searchForFile(name);
+        }
+
         /// <summary>Absolute path of a folder from the target computer root.</summary>
         internal static string AbsPath(OS os, Folder folder)
         {
@@ -321,12 +352,22 @@ namespace Coreutils
             code = 0;
             if (files.Count == 0) { data = c.Stdin; return true; }
             var sb = new StringBuilder();
+            var comp = c.Os.connectedComp ?? c.Os.thisComputer;
+            string who = comp.currentUser.name ?? "admin";
             foreach (var p in files)
             {
                 Folder dir; var fe = ResolveFile(c.Os, p, out dir);
                 if (fe == null)
                 {
                     c.Err.WriteLine(cmd + ": " + p + ": No such file or directory");
+                    code = 1;
+                    data = sb.ToString();
+                    return false;
+                }
+                if (!PermStore.Can(comp, fe, who, 4))
+                {
+                    c.Err.WriteLine(cmd + ": " + p + ": Permission denied");
+                    Dmesg.LogDeny(c.Os, "read", p);
                     code = 1;
                     data = sb.ToString();
                     return false;

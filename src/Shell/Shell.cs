@@ -91,9 +91,11 @@ namespace Coreutils
 
     internal static class Shell
     {
-        private enum K { Word, Pipe, And, Or, Semi, Out, App }
+        private enum K { Word, Pipe, And, Or, Semi, Out, App, Amp }
         private struct Tok { internal K Kind; internal string Text; internal bool Quoted; }
-        private sealed class Stage { internal List<string> Args = new List<string>(); internal bool Redirect; internal bool Append; internal string Target; }
+        internal sealed class Stage { internal List<string> Args = new List<string>(); internal bool Redirect; internal bool Append; internal string Target; }
+        internal sealed class PipelineStmt { internal string Op = ";"; internal List<Stage> Stages = new List<Stage>(); internal bool Background; }
+        private sealed class SeqStmtEx : Stmt { internal List<Stmt> Items = new List<Stmt>(); }
 
         // ── Persistent session state (per OS) ──────────────────────
         private static readonly Dictionary<OS, Dictionary<string, string>> SessionEnv =
@@ -332,7 +334,7 @@ namespace Coreutils
                 {
                     flush();
                     if (i + 1 < s.Length && s[i + 1] == '&') { list.Add(new Tok { Kind = K.And }); i++; }
-                    else list.Add(new Tok { Kind = K.Semi });
+                    else list.Add(new Tok { Kind = K.Amp });
                     continue;
                 }
                 if (c == ';') { flush(); list.Add(new Tok { Kind = K.Semi }); continue; }
@@ -422,7 +424,7 @@ namespace Coreutils
         // ── Control-flow AST ─────────────────────────────────────────
         private abstract class Stmt { internal string Op = ";"; }
         private sealed class SeqStmt : Stmt { internal List<Stmt> Items = new List<Stmt>(); }
-        private sealed class PipelineStmt : Stmt { internal List<Stage> Stages = new List<Stage>(); }
+        private sealed class PipeStmt : Stmt { internal PipelineStmt Pipe; }
         private sealed class IfStmt : Stmt { internal Stmt Cond; internal Stmt Then; internal Stmt Else; }
         private sealed class ForStmt : Stmt { internal string Var; internal List<string> Words; internal Stmt Body; }
         private sealed class WhileStmt : Stmt { internal Stmt Cond; internal Stmt Body; }
@@ -486,7 +488,8 @@ namespace Coreutils
                 if (kw == "for") return ParseFor(toks, ref i);
                 if (kw == "while") return ParseWhile(toks, ref i);
             }
-            return ParsePipeline(toks, ref i);
+            var pipe = ParsePipeline(toks, ref i);
+            return new PipeStmt { Pipe = pipe };
         }
 
         private static void SkipSeparators(List<Tok> toks, ref int i)
@@ -595,6 +598,7 @@ namespace Coreutils
                     i++;
                     continue;
                 }
+                if (t.Kind == K.Amp) { p.Background = true; i++; break; }
                 if (expectTarget) { st.Target = ""; expectTarget = false; }
                 if (t.Kind == K.Out || t.Kind == K.App)
                 {
@@ -625,9 +629,14 @@ namespace Coreutils
                 }
                 return prev;
             }
-            if (s is PipelineStmt)
+            if (s is PipeStmt)
             {
-                return RunPipe(((PipelineStmt)s).Stages, os);
+                var ps = ((PipeStmt)s).Pipe;
+                if (ps.Background)
+                {
+                    return JobTable.StartBackground(ps, os);
+                }
+                return RunPipe(ps.Stages, os);
             }
             if (s is IfStmt)
             {
@@ -672,6 +681,11 @@ namespace Coreutils
         }
 
         // ── Pipeline execution ───────────────────────────────────────
+        internal static int RunPipePublic(PipelineStmt ps, OS os)
+        {
+            return RunPipe(ps.Stages, os);
+        }
+
         private static int RunPipe(List<Stage> stages, OS os)
         {
             string input = "";
@@ -857,12 +871,39 @@ namespace Coreutils
             if (dir == null) { os.write("cannot create " + st.Target + ": No such file or directory"); return 1; }
             string name = Fs.BaseName(st.Target);
             if (name.Length == 0) { os.write("cannot create " + st.Target + ": Is a directory"); return 1; }
-            if (!Fs.CanWrite(os)) { os.write("cannot create " + st.Target + ": Permission denied"); return 1; }
-            if (!data.EndsWith("\n")) data += "\n";
+            if (!Fs.CanWrite(os)) { os.write("cannot create " + st.Target + ": Permission denied"); Dmesg.LogDeny(os, "write", st.Target); return 1; }
+            var comp = os.connectedComp ?? os.thisComputer;
+            string who = comp.currentUser.name ?? "admin";
             var existing = dir.searchForFile(name);
+            if (existing != null)
+            {
+                // 目标已存在：检查文件 w 位
+                if (!PermStore.Can(comp, existing, who, 2))
+                {
+                    os.write("bash: " + st.Target + ": Permission denied");
+                    Dmesg.LogDeny(os, "write", st.Target);
+                    return 1;
+                }
+            }
+            else
+            {
+                // 新建：检查父目录 w 位
+                if (!PermStore.CanDir(comp, dir, who, 2))
+                {
+                    os.write("bash: " + st.Target + ": Permission denied");
+                    Dmesg.LogDeny(os, "write", st.Target);
+                    return 1;
+                }
+            }
+            if (!data.EndsWith("\n")) data += "\n";
             if (existing != null && st.Append) existing.data += data;
             else if (existing != null) existing.data = data;
-            else dir.files.Add(new FileEntry(data, name));
+            else
+            {
+                var nf = new FileEntry(data, name);
+                dir.files.Add(nf);
+                PermStore.Writable(comp, nf).Mode = PermStore.ApplyUmask(0644, os);
+            }
             return 0;
         }
 
