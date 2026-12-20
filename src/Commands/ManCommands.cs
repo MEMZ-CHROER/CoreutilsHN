@@ -353,6 +353,7 @@ namespace Coreutils
             Add("whatis", "whatis CMD...", "display one-line manual descriptions", null, new[] { "man" });
             Add("apropos", "apropos KEYWORD...", "search manual descriptions", null, new[] { "man" });
             Add("chmod", "chmod [-R] MODE FILE...", "change file mode bits (simulated permission store)", new[] { "-R  recursive", "MODE  octal (644) or symbolic (u+x)" }, new[] { "chown", "ls" });
+            Add("chmp", "chmp <mode> <target> [options]", "enhanced chmod: 10-char symbolic modes (rwsr-xr-t), octal, +append, -subtract, --copy, --create device nodes", new[] { "Symbolic  -rwxr-x--x / drwx--x--t / crw-rw-rw- (s/S suid, s/S sgid, t/T sticky)", "Octal  755 / 4755 / 1777", "+perms --append  OR-permissions onto existing", "-octal  per-group subtraction (floor 0)", "--copy DST  apply mode to target's perms, write to DST", "--create -c M,N  create char device node record", "--create -b M,N  create block device node record" }, new[] { "chmod", "chown" });
             Add("chown", "chown [-R] USER[:GROUP] FILE...", "change file owner and group (admin only)", new[] { "-R  recursive" }, new[] { "chgrp" });
             Add("chgrp", "chgrp [-R] GROUP FILE...", "change group ownership", new[] { "-R  recursive" }, new[] { "chown" });
             Add("md5", "md5 FILE", "MD5 hash (alias of md5sum)", null);

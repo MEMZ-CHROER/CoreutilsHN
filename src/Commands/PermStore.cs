@@ -17,8 +17,12 @@ namespace Coreutils
         {
             internal string Owner = "admin";
             internal string Group = "admin";
-            internal int Mode = 0644;      // 八进制语义：owner/group/other 各 rwx
+            internal int Mode = 0644;      // 八进制语义：owner/group/other 各 rwx（低 9 位）
             internal int DirMode = -1;     // 目录本身权限（仅目录条目用）
+            internal int Special;          // 特殊位：04000 suid / 02000 sgid / 01000 sticky（八进制值）
+            internal char DeviceType;      // '\0' 普通，'c' 字符设备，'b' 块设备（chmp --create）
+            internal int Major = -1;
+            internal int Minor = -1;
         }
 
         // 文件/目录 → 权限；键为 Folder 对象（目录自身）或 (Folder 父, 文件名)
@@ -131,8 +135,8 @@ namespace Coreutils
             }
         }
 
-        /// <summary>FormatMode：0644 → "rw-r--r--"。</summary>
-        internal static string FormatMode(int mode)
+        /// <summary>FormatMode：0644 → "rw-r--r--"；含特殊位时输出 s/S/t/T（chmp 语义）。</summary>
+        internal static string FormatMode(int mode, int special = 0)
         {
             var sb = new StringBuilder(9);
             for (int shift = 6; shift >= 0; shift -= 3)
@@ -140,15 +144,28 @@ namespace Coreutils
                 int bits = (mode >> shift) & 7;
                 sb.Append((bits & 4) != 0 ? 'r' : '-');
                 sb.Append((bits & 2) != 0 ? 'w' : '-');
-                sb.Append((bits & 1) != 0 ? 'x' : '-');
+                if (shift == 6)
+                {
+                    if ((special & 04000) != 0) sb.Append((bits & 1) != 0 ? 's' : 'S');
+                    else sb.Append((bits & 1) != 0 ? 'x' : '-');
+                }
+                else if (shift == 3)
+                {
+                    if ((special & 02000) != 0) sb.Append((bits & 1) != 0 ? 's' : 'S');
+                    else sb.Append((bits & 1) != 0 ? 'x' : '-');
+                }
+                else
+                {
+                    if ((special & 01000) != 0) sb.Append((bits & 1) != 0 ? 't' : 'T');
+                    else sb.Append((bits & 1) != 0 ? 'x' : '-');
+                }
             }
             return sb.ToString();
         }
 
         /// <summary>符号模式解析："u+x,g-w,o=r" → 应用到 mode；返回是否成功。</summary>
         internal static bool ApplySymbolic(string spec, ref int mode)
-        {
-            int i = 0;
+        {            int i = 0;
             while (i < spec.Length)
             {
                 int who = 0; // 1=u 2=g 4=o

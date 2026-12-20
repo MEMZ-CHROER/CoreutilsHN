@@ -31,7 +31,7 @@ dotnet build CoreutilsHN-CSEL.csproj -p:OpenHacknet=false  :: 原版 Steam HN（
 - 管道中间段输出完全静默；只有最后一段显示到终端
 - 管道/组合中的非 coreutils 命令会委托给游戏原版（含 CSEL 的 `cxxx` 命令），输出被捕获后送入管道
 
-## 命令（207 条，含别名）
+## 命令（208 条，含别名）
 
 | 分类 | 命令 |
 |---|---|
@@ -42,7 +42,7 @@ dotnet build CoreutilsHN-CSEL.csproj -p:OpenHacknet=false  :: 原版 Steam HN（
 | 归档/压缩 | tar gzip gunzip zcat bzip2 bunzip2 bzcat xz unxz xzcat zip unzip |
 | 系统/进程 | echo printf seq yes true false test env printenv id whoami kill killall pkill pgrep pidof clear xargs top ps pstree bc dc factor cal watch timeout nohup sleep time sync nproc uname hostname uptime date free |
 | Shell 会话/内建 | sh zsh exit export unset set shift source . eval alias [ [[ jobs fg bg wait type hash help trap ulimit |
-| 用户/权限 | su passwd tty logname groups who last chmod chown chgrp umask |
+| 用户/权限 | su passwd tty logname groups who last chmod chmp chown chgrp umask |
 | 查看/终端 | less more stty reset tty man whatis apropos |
 | 进程调度/资源 | nice renice taskset ionice fuser lsof pmap pwdx killall5 |
 | 网络 | ping nc netcat wget ftpget ftpput traceroute tracepath netstat ss nslookup host ifconfig route arp arping ip ipcalc telnet tftp whois ping6 traceroute6 |
@@ -65,6 +65,7 @@ dotnet build CoreutilsHN-CSEL.csproj -p:OpenHacknet=false  :: 原版 Steam HN（
 - **`less` / `more`**：分页查看器，以 Display 块可点击程序形式运行（复用 nano 的焦点机制：点击 Display 获焦、点击终端还焦）。支持 `j/k` 逐行、`Space/b` 翻页、`g/G` 跳头尾、`q` 退出、右下角百分比；`less FILE` 打开文件、管道数据进入分页（`ls | less`）；`more` 为简化百分比模式。
 - **作业控制**：`CMD &` 把 pipeline 放入后台作业（Hacknet 中真实并发运行），`jobs` 列出、`fg [%N]` 等待并取回退出码、`bg`/`wait [%N]` 等待全部或指定作业；`kill %N` 终止后台作业。
 - **权限位**：`chmod`（八进制 `644` 与符号 `u+x,g-w,o=r`，`-R` 递归）、`chown user:group`（需本机/adminIP）、`chgrp`、`umask`（会话掩码，影响新文件默认权限）；`ls -l` 与 `stat` 显示真实权限列与属主；管道重定向 `>` 在写入前检查文件/父目录的 w 位，读类命令检查 r 位。
+- **`chmp`**（chmod 增强，移植自 chmp 1.0）：十字符符号模式 `-rwxr-x--x` / `drwx--x--t` / `crw-rw-rw-`（`s`/`S` suid 开/关、`s`/`S` sgid、`t`/`T` sticky，类型字符仅校验不改变目标类型）；八进制 `755`/`4755`/`1777`（第 4 位为特殊位）；`+rwx------ --append` 按位或追加；`-7133` 逐组八进制减法（负数归零，`-7777` 连特殊位一起清）；`chmp ---------- SRC --copy DST` 把模式应用到 SRC 现有权限后写到 DST（SRC 本身不变）；`chmp 666 /dev/null --create -c "1,3"` 模拟 mknod 创建设备节点记录（`stat` 显示 char/block major,minor）。
 - **用户**：`su [-] [USER]` 切换目标机 `currentUser`（本机/adminIP 免密，远程需密码校验 `Computer.users`）；`passwd` 从 stdin 读新密码改写 `UserDetail`（struct 写回）；`tty/logname/groups/who/last` 输出会话信息。
 - **进程调度**：每个进程有模拟的 nice/affinity/io 元数据（`ProcMeta`，addExe 时自动盖章）；`nice -n N CMD` 前缀注入、`renice N PID` 改运行中进程、`taskset/ionice` 同理；`ps -f` 与 `top` 显示 NI 列。
 - **`crontab`**：`-l` 列出 / `-e` 在 nano 中编辑 / `-r` 移除 / 文件或 stdin 安装（5 字段 cron 格式，`*`、数字、`*/n`、`a-b`、逗号列表均支持）；条目存 `/var/spool/cron/crontabs/<user>`；`crond` 调度器随游戏主循环每帧检查，按游戏时间（os.timer，1 现实秒 = 1 游戏分钟）触发匹配任务，后台线程执行。

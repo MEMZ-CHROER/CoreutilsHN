@@ -49,6 +49,7 @@ namespace Coreutils
             NanoCommand.Register();
             SysDiagCommands.Register();
             PermCommands.Register();
+            ChmpCommands.Register();
             UserCommands.Register();
             LessCommand.Register();
             JobCommands.Register();

@@ -95,7 +95,7 @@ namespace Coreutils
                     {
                         var p = PermStore.GetDir(c.Target, sub);
                         int dm = p.DirMode >= 0 ? p.DirMode : p.Mode;
-                        mode = "d" + PermStore.FormatMode(dm);
+                        mode = "d" + PermStore.FormatMode(dm, p.Special);
                         owner = p.Owner; group = p.Group;
                     }
                     size = "4096";
@@ -106,7 +106,8 @@ namespace Coreutils
                     if (fe != null)
                     {
                         var p = PermStore.Get(c.Target, fe);
-                        mode = "-" + PermStore.FormatMode(p.Mode);
+                        char t = p.DeviceType != '\0' ? p.DeviceType : '-';
+                        mode = t + PermStore.FormatMode(p.Mode, p.Special);
                         owner = p.Owner; group = p.Group;
                         size = fe.data.Length.ToString();
                     }
@@ -416,7 +417,7 @@ namespace Coreutils
                         int dm = dp.DirMode >= 0 ? dp.DirMode : dp.Mode;
                         c.Out.WriteLine("  File: " + p);
                         c.Out.WriteLine("  Size: 4096 bytes");
-                        c.Out.WriteLine("  Mode: " + PermStore.FormatMode(dm) + "  Octal: " + Convert.ToString(dm, 8));
+                        c.Out.WriteLine("  Mode: " + PermStore.FormatMode(dm, dp.Special) + "  Octal: " + Convert.ToString(dm | dp.Special, 8));
                         c.Out.WriteLine(" Owner: " + dp.Owner + ":" + dp.Group);
                         c.Out.WriteLine("  Type: directory");
                         c.Out.WriteLine("Entries: " + (dir.files.Count + dir.folders.Count));
@@ -429,8 +430,10 @@ namespace Coreutils
                 var fp = PermStore.Get(c.Target, fe);
                 c.Out.WriteLine("  File: " + p);
                 c.Out.WriteLine("  Size: " + fe.data.Length + " bytes");
-                c.Out.WriteLine("  Mode: " + PermStore.FormatMode(fp.Mode) + "  Octal: " + Convert.ToString(fp.Mode, 8));
+                c.Out.WriteLine("  Mode: " + PermStore.FormatMode(fp.Mode, fp.Special) + "  Octal: " + Convert.ToString(fp.Mode | fp.Special, 8));
                 c.Out.WriteLine(" Owner: " + fp.Owner + ":" + fp.Group);
+                if (fp.DeviceType != '\0')
+                    c.Out.WriteLine("  Dev:  " + (fp.DeviceType == 'b' ? "block" : "char") + " " + fp.Major + "," + fp.Minor);
                 c.Out.WriteLine(" Lines: " + Fs.SplitLines(fe.data).Length);
                 c.Out.WriteLine("  Type: " + Describe(fe));
                 c.Out.WriteLine(" Birth: T+" + fe.secondCreatedAt + "s");
